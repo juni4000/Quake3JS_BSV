@@ -1,0 +1,63 @@
+/**
+ * Pure PvP balance math. The dedicated server is the only source of kill events.
+ * Suicides and world kills never mint or move satoshis.
+ */
+
+export function applyFrag({ killerBalance, victimBalance, bounty }) {
+  if (!Number.isInteger(killerBalance) || !Number.isInteger(victimBalance) || !Number.isInteger(bounty)) {
+    throw new Error('balances and bounty must be integers');
+  }
+  if (bounty < 0) throw new Error('bounty must be >= 0');
+  const moved = Math.min(bounty, Math.max(0, victimBalance));
+  return {
+    moved,
+    killerBalance: killerBalance + moved,
+    victimBalance: victimBalance - moved,
+    victimBroke: victimBalance - moved <= 0,
+  };
+}
+
+export function isWorldOrSuicide({ killerNum, victimNum, mod }) {
+  if (killerNum === victimNum) return true;
+  if (killerNum < 0 || killerNum >= 64) return true; // 1022 is world in Q3 logs
+  const worldMods = new Set([
+    'MOD_WATER',
+    'MOD_SLIME',
+    'MOD_LAVA',
+    'MOD_CRUSH',
+    'MOD_TELEFRAG',
+    'MOD_FALLING',
+    'MOD_SUICIDE',
+    'MOD_TARGET_LASER',
+    'MOD_TRIGGER_HURT',
+    'MOD_SUICIDE_TEAM_CHANGE',
+  ]);
+  return worldMods.has(mod);
+}
+
+export function parseGameLogLine(line) {
+  const text = String(line).replace(/\r/g, '');
+  let m = text.match(/ClientConnect:\s+(\d+)/);
+  if (m) return { type: 'connect', clientNum: Number(m[1]) };
+  m = text.match(/ClientDisconnect:\s+(\d+)/);
+  if (m) return { type: 'disconnect', clientNum: Number(m[1]) };
+  m = text.match(/ClientUserinfoChanged:\s+(\d+)\s+(.*)$/);
+  if (m) {
+    const info = m[2];
+    const nameMatch = info.match(/(?:^|\\)n\\([^\\]*)/);
+    return { type: 'userinfo', clientNum: Number(m[1]), name: nameMatch ? nameMatch[1] : '' };
+  }
+  m = text.match(/Kill:\s+(\d+)\s+(\d+)\s+(\d+):\s+(.*) killed (.*) by (\S+)/);
+  if (m) {
+    return {
+      type: 'kill',
+      killerNum: Number(m[1]),
+      victimNum: Number(m[2]),
+      modNum: Number(m[3]),
+      killerName: m[4],
+      victimName: m[5],
+      mod: m[6],
+    };
+  }
+  return null;
+}

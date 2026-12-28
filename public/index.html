@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BSV Quake Arena</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app">
+    <header class="top">
+      <div>
+        <p class="eyebrow">Quake III · BSV SPV</p>
+        <h1>BSV Quake Arena</h1>
+      </div>
+      <div id="modeBadge" class="badge">Loading…</div>
+    </header>
+
+    <section id="lobby" class="lobby">
+      <article class="panel">
+        <h2>Browser WIF wallet</h2>
+        <p class="notice">Prototype hot wallet. The WIF is stored in this browser’s localStorage. Do not keep real funds here.</p>
+        <div class="row">
+          <button id="generateBtn" type="button">Generate WIF</button>
+          <button id="importBtn" type="button" class="ghost">Import WIF</button>
+        </div>
+        <label class="field">WIF
+          <input id="wifInput" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a WIF to import">
+        </label>
+        <dl class="stats">
+          <div><dt>Address</dt><dd id="addressOut">—</dd></div>
+          <div><dt>Wallet balance</dt><dd id="walletBalOut">—</dd></div>
+        </dl>
+        <div class="row">
+          <button id="faucetBtn" type="button">Local faucet</button>
+          <button id="refreshBtn" type="button" class="ghost">Refresh balance</button>
+        </div>
+        <p id="walletStatus" class="status"></p>
+      </article>
+
+      <article class="panel">
+        <h2>PvP buy-in</h2>
+        <p>Sign a server challenge with your WIF, then pay the escrow in a BRC-62 BEEF package. Kills are counted only from the dedicated server log.</p>
+        <dl class="stats">
+          <div><dt>Buy-in</dt><dd id="buyInOut">—</dd></div>
+          <div><dt>Frag bounty</dt><dd id="bountyOut">—</dd></div>
+          <div><dt>Escrow</dt><dd id="escrowOut">—</dd></div>
+        </dl>
+        <button id="buyInBtn" type="button">Sign, pay buy-in, enter arena</button>
+        <p id="buyInStatus" class="status"></p>
+      </article>
+    </section>
+
+    <section id="arena" class="arena hidden">
+      <aside class="hud">
+        <h2>Session</h2>
+        <dl class="stats">
+          <div><dt>Address</dt><dd id="hudAddress">—</dd></div>
+          <div><dt>Handle</dt><dd id="hudHandle">—</dd></div>
+          <div><dt>Session sats</dt><dd id="hudBalance">—</dd></div>
+          <div><dt>Kills / Deaths</dt><dd id="hudKd">0 / 0</dd></div>
+        </dl>
+        <button id="cashOutBtn" type="button">Cash Out &amp; Exit</button>
+        <p class="notice">Esc releases the mouse so this button can be clicked.</p>
+        <h3>Payout log</h3>
+        <ol id="eventLog" class="log"></ol>
+      </aside>
+      <div class="stage">
+        <canvas id="canvas" width="960" height="540"></canvas>
+        <p id="gameStatus" class="status">Loading arena…</p>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

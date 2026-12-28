@@ -1,0 +1,51 @@
+:root {
+  --bg: #120e0c;
+  --panel: #1d1713;
+  --ink: #f3e6d4;
+  --muted: #b9a48c;
+  --line: #3a2c22;
+  --accent: #e07a2f;
+  --accent-ink: #1a0e08;
+  --ok: #c6d48a;
+  --bad: #e08a7a;
+  font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink); }
+body { background-image: radial-gradient(circle at top, #2a1c14, var(--bg) 42%); }
+
+#app { max-width: 1180px; margin: 0 auto; padding: 24px; }
+.top { display: flex; justify-content: space-between; gap: 16px; align-items: end; margin-bottom: 20px; }
+.eyebrow { margin: 0; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); font-size: 12px; }
+h1, h2, h3 { font-family: "Arial Narrow", "Franklin Gothic Medium", sans-serif; letter-spacing: 0.02em; margin: 0 0 8px; }
+h1 { font-size: 42px; }
+.badge { border: 1px solid var(--line); padding: 8px 10px; color: var(--muted); font-size: 13px; }
+
+.lobby { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.panel, .hud { background: var(--panel); border: 1px solid var(--line); padding: 18px; position: relative; z-index: 2; }
+.notice { color: var(--muted); font-size: 14px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+button { background: var(--accent); color: var(--accent-ink); border: 0; padding: 10px 14px; font-weight: 700; cursor: pointer; }
+button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+button:disabled { opacity: 0.5; cursor: wait; }
+.field { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+input { background: #100c0a; color: var(--ink); border: 1px solid var(--line); padding: 10px; }
+.stats { display: grid; gap: 8px; margin: 14px 0; }
+.stats div { display: grid; grid-template-columns: 140px 1fr; gap: 8px; }
+dt { color: var(--muted); }
+dd { margin: 0; word-break: break-all; }
+.status { min-height: 1.4em; color: var(--ok); }
+.status.error { color: var(--bad); }
+
+.arena { display: grid; grid-template-columns: 280px 1fr; gap: 12px; min-height: 70vh; }
+.stage { position: relative; z-index: 1; overflow: hidden; background: #000; border: 1px solid var(--line); min-height: 540px; height: 70vh; }
+canvas { width: 100%; height: calc(100% - 2rem); max-width: 100%; display: block; background: #000; object-fit: contain; }
+.hidden { display: none; }
+.log { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.log li { margin-bottom: 6px; }
+
+@media (max-width: 860px) {
+  .lobby, .arena { grid-template-columns: 1fr; }
+  h1 { font-size: 32px; }
+}

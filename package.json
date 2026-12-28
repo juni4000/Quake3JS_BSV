@@ -1,0 +1,26 @@
+{
+  "name": "bsv-quake-arena",
+  "version": "0.1.0",
+  "description": "Browser Quake III arena with BSV SPV PvP buy-ins, authoritative frag accounting, and payout on exit.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "setup": "bash scripts/setup.sh",
+    "build:client": "esbuild web/wallet.js --bundle --format=esm --outfile=public/wallet.bundle.js --platform=browser",
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@bsv/sdk": "^4.3.0",
+    "better-sqlite3": "^13.2.0",
+    "express": "^5.3.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
