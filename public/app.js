@@ -4,15 +4,19 @@ import {
   loadStoredWif,
   signChallenge,
   storeWif,
+  verifyHandshake,
+  verifyLobbyAnnouncement,
   verifyPayoutBeef,
   walletFromWif,
 } from './wallet.bundle.js';
 
 const state = {
   health: null,
+  handshake: null,
   wallet: null,
   session: null,
   poll: null,
+  selectedServer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -33,6 +37,12 @@ async function api(path, options) {
   return body;
 }
 
+function shortKey(value) {
+  const text = String(value || '');
+  if (text.length <= 16) return text || '—';
+  return `${text.slice(0, 8)}…${text.slice(-6)}`;
+}
+
 function showWallet() {
   $('addressOut').textContent = state.wallet?.address || '—';
   $('hudAddress').textContent = state.wallet?.address || '—';
@@ -44,10 +54,33 @@ async function refreshBalance() {
   $('walletBalOut').textContent = `${info.balance} sats`;
 }
 
+function modeCopy(mode) {
+  if (mode === 'faucet') {
+    return {
+      title: 'Micro-sats faucet',
+      copy: 'Zero buy-in. Sign your WIF, play, and cash out micro-sat frag rewards from the server pool, subject to anti-farm limits.',
+      button: 'Sign and enter faucet arena',
+    };
+  }
+  if (mode === 'free') {
+    return {
+      title: 'Free play',
+      copy: 'Zero buy-in and zero payout. WIF identity still binds your session so the frag HUD can follow you.',
+      button: 'Sign and enter free arena',
+    };
+  }
+  return {
+    title: 'PvP buy-in',
+    copy: 'Sign a server challenge with your WIF, then pay the escrow in a BRC-62 BEEF package. Kills are counted only from the dedicated server log.',
+    button: 'Sign, pay buy-in, enter arena',
+  };
+}
+
 function renderSession(session) {
-  state.session = session;
+  state.session = { ...state.session, ...session };
+  $('hudMode').textContent = session.mode || state.health?.mode || '—';
   $('hudHandle').textContent = session.handle;
-  $('hudBalance').textContent = `${session.balance} sats`;
+  $('hudBalance').textContent = session.status === 'settled' ? 'settled' : `${session.balance} sats`;
   $('hudKd').textContent = `${session.kills} / ${session.deaths}`;
   const log = $('eventLog');
   log.innerHTML = '';
@@ -57,35 +90,127 @@ function renderSession(session) {
     log.appendChild(li);
   }
   if (session.status === 'settled') {
+    $('cashOutBtn').disabled = true;
+    $('backLobbyBtn').classList.remove('hidden');
     setStatus('gameStatus', session.payoutTxid ? `Paid out ${session.payoutTxid}` : 'Session settled');
   }
 }
 
+async function fetchRemoteStatus(httpUrl) {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(`${httpUrl.replace(/\/$/, '')}/status`, { signal: controller.signal });
+    const body = await res.json();
+    return { ...body, pingMs: Date.now() - started, reachable: res.ok };
+  } catch {
+    return { reachable: false, pingMs: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function renderServers(servers) {
+  const list = $('serverList');
+  list.innerHTML = '';
+  if (!servers.length) {
+    list.innerHTML = '<p class="notice">No verified online servers in the current TTL window.</p>';
+    return;
+  }
+  for (const server of servers) {
+    const card = document.createElement('article');
+    card.className = 'server-card';
+    const live = server.live || {};
+    card.innerHTML = `
+      <header>
+        <strong>${server.name}</strong>
+        <span class="mode-pill ${server.mode}">${server.mode}</span>
+      </header>
+      <div class="server-meta">
+        <div>Buy-in ${server.buyInSats} sats · reward ${server.fragBountySats} sats · map ${live.map || server.map || '—'}</div>
+        <div>Players ${live.reachable ? `${live.players ?? '—'} / ${server.maxPlayers}` : 'offline'} · ping ${live.pingMs != null ? `${live.pingMs} ms` : '—'}</div>
+        <div>Key ${shortKey(server.serverPubKey)} · build ${server.buildHash}</div>
+      </div>
+    `;
+    const join = document.createElement('button');
+    join.type = 'button';
+    join.textContent = 'Join this server';
+    join.onclick = () => joinListedServer(server);
+    card.appendChild(join);
+    list.appendChild(card);
+  }
+}
+
+async function refreshLobby() {
+  try {
+    const lobby = await api('/api/lobby/servers');
+    $('lobbyMeta').textContent = `Registry ${lobby.registryAddress} · TTL ${Math.round(lobby.ttlMs / 60000)} min · ${lobby.localSpv ? 'local SPV mock chain' : 'live chain'}`;
+    const verified = [];
+    for (const server of lobby.servers || []) {
+      if (!verifyLobbyAnnouncement(server)) continue;
+      const live = await fetchRemoteStatus(server.httpUrl);
+      verified.push({ ...server, live });
+    }
+    renderServers(verified);
+    setStatus('lobbyStatus', `${verified.length} verified server${verified.length === 1 ? '' : 's'}`);
+  } catch (err) {
+    setStatus('lobbyStatus', err.message, true);
+  }
+}
+
+function joinListedServer(server) {
+  const local = new URL(server.httpUrl, location.href);
+  if (local.origin !== location.origin) {
+    location.href = server.httpUrl;
+    return;
+  }
+  state.selectedServer = server;
+  setStatus('buyInStatus', `Selected ${server.name}. Sign in below to join.`);
+  $('buyInBtn').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 async function boot() {
   state.health = await api('/api/health');
+  state.handshake = await api('/api/handshake');
+  if (!verifyHandshake(state.handshake, {
+    serverPubKey: state.health.serverPubKey,
+    buildHash: state.health.buildHash,
+    mode: state.health.mode,
+  })) {
+    throw new Error('Server handshake signature or lobby identity check failed');
+  }
   const local = state.health.localSpv;
   $('modeBadge').textContent = local
-    ? 'LOCAL SPV TEST MODE — simulated chain, not mainnet'
-    : `LIVE ${state.health.mode.toUpperCase()} SPV`;
+    ? `LOCAL SPV · ${state.health.mode.toUpperCase()}`
+    : `LIVE ${state.health.networkMode.toUpperCase()} · ${state.health.mode.toUpperCase()}`;
+  const copy = modeCopy(state.health.mode);
+  $('joinTitle').textContent = copy.title;
+  $('joinCopy').textContent = copy.copy;
+  $('buyInBtn').textContent = copy.button;
+  $('gameModeOut').textContent = state.health.mode;
   $('buyInOut').textContent = `${state.health.buyInSats} sats`;
   $('bountyOut').textContent = `${state.health.fragBountySats} sats`;
   $('escrowOut').textContent = state.health.escrowAddress;
+  $('serverKeyOut').textContent = shortKey(state.health.serverPubKey);
+  $('buildHashOut').textContent = state.health.buildHash;
   $('faucetBtn').disabled = !local;
 
   const stored = loadStoredWif();
   if (stored) {
     try {
-      state.wallet = walletFromWif(stored, state.health.mode);
+      state.wallet = walletFromWif(stored, state.health.networkMode);
       showWallet();
       await refreshBalance();
     } catch (err) {
       setStatus('walletStatus', err.message, true);
     }
   }
+  await refreshLobby();
 }
 
 $('generateBtn').onclick = async () => {
-  state.wallet = generateWallet(state.health.mode);
+  state.wallet = generateWallet(state.health.networkMode);
   storeWif(state.wallet.wif);
   $('wifInput').value = state.wallet.wif;
   showWallet();
@@ -95,7 +220,7 @@ $('generateBtn').onclick = async () => {
 
 $('importBtn').onclick = async () => {
   try {
-    state.wallet = walletFromWif($('wifInput').value, state.health.mode);
+    state.wallet = walletFromWif($('wifInput').value, state.health.networkMode);
     storeWif(state.wallet.wif);
     showWallet();
     setStatus('walletStatus', 'WIF imported.');
@@ -106,6 +231,7 @@ $('importBtn').onclick = async () => {
 };
 
 $('refreshBtn').onclick = () => refreshBalance().catch((err) => setStatus('walletStatus', err.message, true));
+$('refreshLobbyBtn').onclick = () => refreshLobby();
 
 $('faucetBtn').onclick = async () => {
   try {
@@ -119,37 +245,62 @@ $('faucetBtn').onclick = async () => {
   }
 };
 
+async function signedJoinBody() {
+  const challenge = await api('/api/challenge', { method: 'POST', body: '{}' });
+  const signature = signChallenge(state.wallet, challenge.message);
+  return {
+    nonce: challenge.nonce,
+    pubkey: state.wallet.pubkey,
+    signature,
+  };
+}
+
+async function maybeBuyInBeef(requiredSats) {
+  if (!requiredSats) return null;
+  const walletInfo = await api(`/api/wallet/${state.wallet.address}`);
+  const parentBeefByTxid = {};
+  for (const utxo of walletInfo.utxos) {
+    const parent = await api(`/api/beef/${utxo.txid}`);
+    parentBeefByTxid[utxo.txid] = parent.beef;
+  }
+  return buildBuyInBeef({
+    wallet: state.wallet,
+    utxos: walletInfo.utxos,
+    parentBeefByTxid,
+    escrowAddress: state.health.escrowAddress,
+    buyInSats: requiredSats,
+    feeSats: 50,
+  });
+}
+
 $('buyInBtn').onclick = async () => {
   try {
     if (!state.wallet) throw new Error('Create or import a WIF first');
     $('buyInBtn').disabled = true;
-    setStatus('buyInStatus', 'Requesting challenge…');
-    const challenge = await api('/api/challenge', { method: 'POST', body: '{}' });
-    const signature = signChallenge(state.wallet, challenge.message);
-    const walletInfo = await api(`/api/wallet/${state.wallet.address}`);
-    const parentBeefByTxid = {};
-    for (const utxo of walletInfo.utxos) {
-      const parent = await api(`/api/beef/${utxo.txid}`);
-      parentBeefByTxid[utxo.txid] = parent.beef;
+    const handshake = await api('/api/handshake');
+    const expected = state.selectedServer || {
+      serverPubKey: state.health.serverPubKey,
+      buildHash: state.health.buildHash,
+      mode: state.health.mode,
+    };
+    if (!verifyHandshake(handshake, expected)) {
+      throw new Error('Handshake does not match the selected on-chain server record');
     }
-    setStatus('buyInStatus', 'Signing BEEF buy-in…');
-    const buyIn = await buildBuyInBeef({
-      wallet: state.wallet,
-      utxos: walletInfo.utxos,
-      parentBeefByTxid,
-      escrowAddress: state.health.escrowAddress,
-      buyInSats: state.health.buyInSats,
-      feeSats: 50,
-    });
-    const joined = await api('/api/buyin', {
+    setStatus('buyInStatus', 'Requesting challenge…');
+    const auth = await signedJoinBody();
+    const required = state.health.buyInSats;
+    let beef;
+    if (required > 0) {
+      setStatus('buyInStatus', 'Signing BEEF payment…');
+      const buyIn = await maybeBuyInBeef(required);
+      beef = buyIn.beef;
+    }
+    const joined = await api('/api/join', {
       method: 'POST',
-      body: JSON.stringify({
-        nonce: challenge.nonce,
-        pubkey: state.wallet.pubkey,
-        signature,
-        beef: buyIn.beef,
-      }),
+      body: JSON.stringify({ ...auth, beef }),
     });
+    state.session = joined.session;
+    setStatus('buyInStatus', `Joined as ${joined.session.handle}.`);
     renderSession(joined.session);
     $('lobby').classList.add('hidden');
     $('arena').classList.remove('hidden');
@@ -171,24 +322,55 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') releaseGameMouse();
 });
 
+async function cashOut(reason = 'cashout') {
+  if (!state.session) return;
+  const result = await api(`/api/session/${state.session.id}/cashout`, {
+    method: 'POST',
+    body: JSON.stringify({ connectToken: state.session.connectToken, reason }),
+  });
+  renderSession(result.session);
+  stopPolling();
+  return result.session;
+}
+
+$('backLobbyBtn').onclick = () => {
+  stopPolling();
+  state.session = null;
+  $('arena').classList.add('hidden');
+  $('lobby').classList.remove('hidden');
+  $('cashOutBtn').disabled = false;
+  $('backLobbyBtn').classList.add('hidden');
+  setStatus('buyInStatus', '');
+  setStatus('walletStatus', '');
+  refreshBalance().catch(() => {});
+  refreshLobby().catch(() => {});
+};
+
 $('cashOutBtn').onclick = async () => {
   releaseGameMouse();
   if (!state.session) return;
   try {
-    const result = await api(`/api/session/${state.session.id}/cashout`, { method: 'POST', body: '{}' });
-    renderSession(result.session);
-    stopPolling();
-    if (result.session.payoutBeef) {
-      const verified = await verifyReturnedPayout(result.session.payoutBeef);
+    const session = await cashOut('cashout');
+    if (session.payoutBeef) {
+      const verified = await verifyReturnedPayout(session.payoutBeef);
       setStatus('gameStatus', verified
-        ? `Payout ${result.session.payoutTxid} SPV-verified from the returned BEEF.`
-        : `Payout ${result.session.payoutTxid} returned as BEEF, but SPV verification failed.`, !verified);
+        ? `Payout ${session.payoutTxid} SPV-verified from the returned BEEF.`
+        : `Payout ${session.payoutTxid} returned as BEEF, but SPV verification failed.`, !verified);
       await refreshBalance().catch(() => {});
     }
   } catch (err) {
     setStatus('gameStatus', err.message, true);
   }
 };
+
+window.addEventListener('pagehide', () => {
+  if (!state.session || state.session.status !== 'active' || !state.session.connectToken) return;
+  const payload = JSON.stringify({ connectToken: state.session.connectToken, reason: 'pagehide' });
+  navigator.sendBeacon(
+    `/api/session/${state.session.id}/cashout`,
+    new Blob([payload], { type: 'text/plain' }),
+  );
+});
 
 function startPolling(sessionId) {
   stopPolling();
@@ -244,13 +426,16 @@ async function launchGame(session, connect) {
     '+set', 'r_customheight', '540',
     '+set', 'com_introplayed', '1',
     '+set', 'name', session.handle,
+    '+setu', 'bsvticket', session.connectToken,
     '+connect', `${host}:${connect.port}`,
   ];
-  setStatus('gameStatus', 'Arena running. Frag paid players to move the bounty.');
-  // Demo pak0 is mounted as baseq3, so the client asks for a CD key unless q3key is present.
-  // This prototype key only satisfies the local charset check; it is not a retail key.
+  const mode = session.mode || state.health.mode;
+  setStatus('gameStatus', mode === 'pvp'
+    ? 'Arena running. Frag paid players to move the bounty.'
+    : mode === 'faucet'
+      ? 'Faucet arena running. Frags accrue micro-sat rewards until you cash out.'
+      : 'Free-play arena running. Frags update the HUD only.');
   const demoKey = '237abcdghjlprstw';
-  // The Emscripten factory can resolve while the game loop is still running.
   ioquake3({
     canvas,
     arguments: args,

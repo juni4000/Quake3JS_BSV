@@ -275,21 +275,88 @@ export async function acceptIncomingTx(tx) {
   return broadcastTx(tx);
 }
 
-export async function verifyBeefPayment({ beefHex, expectedAddress, minimumSats }) {
+export function assertBeefAncestry(tx) {
+  if (!tx?.inputs?.length) throw new Error('BEEF transaction has no inputs');
+  let sawMerkleProof = Boolean(tx.merklePath);
+  for (const input of tx.inputs) {
+    const parentId = input.sourceTXID || input.sourceTransaction?.id('hex');
+    if (!parentId || parentId === '00'.repeat(32)) {
+      throw new Error('BEEF payment cannot spend a coinbase-style input');
+    }
+    if (!input.sourceTransaction) {
+      throw new Error(`BEEF missing parent transaction ${parentId}`);
+    }
+    if (input.sourceTransaction.id('hex') !== parentId) {
+      throw new Error('BEEF parent txid mismatch');
+    }
+    const parentOut = input.sourceTransaction.outputs?.[input.sourceOutputIndex];
+    if (!parentOut) throw new Error('BEEF parent output missing');
+    if (input.sourceTransaction.merklePath) sawMerkleProof = true;
+  }
+  if (!sawMerkleProof) {
+    throw new Error('BEEF missing merkle proof ancestry');
+  }
+}
+
+export async function verifyBeefPayment({ beefHex, expectedAddress, minimumSats, exactSats }) {
   const tracker = getChainTracker();
   const beefBytes = typeof beefHex === 'string' ? beefHex : beefHex;
-  const tx = Transaction.fromHexBEEF(beefBytes);
+  let tx;
+  try {
+    tx = Transaction.fromHexBEEF(beefBytes);
+  } catch (err) {
+    throw new Error(`BEEF parse failed: ${err.message || err}`);
+  }
+  assertBeefAncestry(tx);
   const beefOk = await tx.verify(tracker);
   if (!beefOk) throw new Error('BEEF SPV verification failed');
 
+  const expectedScript = lockingScriptForAddress(expectedAddress).toHex();
   let paid = 0;
+  let matchingOutputs = 0;
   for (const output of tx.outputs) {
-    if (outputPaysAddress(output, expectedAddress)) paid += output.satoshis || 0;
+    if (output.lockingScript.toHex() === expectedScript) {
+      paid += output.satoshis || 0;
+      matchingOutputs += 1;
+    }
   }
-  if (paid < minimumSats) {
+  if (matchingOutputs < 1) {
+    throw new Error('Payment locking script does not match the escrow address');
+  }
+  if (exactSats != null) {
+    if (paid !== exactSats) {
+      throw new Error(`Payment amount mismatch: got ${paid}, need exactly ${exactSats}`);
+    }
+  } else if (paid < minimumSats) {
     throw new Error(`Payment too small: got ${paid}, need ${minimumSats}`);
   }
   return { tx, txid: tx.id('hex'), paid };
+}
+
+export async function walletBalance(address) {
+  if (isLocalMode()) {
+    return localUtxos(address).reduce((sum, utxo) => sum + utxo.satoshis, 0);
+  }
+  const utxos = await fetchLiveUtxos(address);
+  return utxos.reduce((sum, utxo) => sum + utxo.satoshis, 0);
+}
+
+export async function spendableUtxos(address) {
+  if (isLocalMode()) return localUtxos(address).sort((a, b) => b.satoshis - a.satoshis);
+  return (await fetchLiveUtxos(address)).sort((a, b) => b.satoshis - a.satoshis);
+}
+
+export async function loadParentTransaction(txid) {
+  if (isLocalMode()) {
+    const parent = loadTx(txid);
+    if (!parent) throw new Error(`Unknown tx ${txid}`);
+    return hydrateParents(parent);
+  }
+  return fetchLiveParent(txid);
+}
+
+export function listLocalTransactions() {
+  return getDb().prepare('SELECT txid, raw_hex, height, mined FROM chain_txs WHERE mined = 1').all();
 }
 
 export async function broadcastTx(tx) {

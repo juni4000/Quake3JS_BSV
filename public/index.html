@@ -39,15 +39,29 @@
       </article>
 
       <article class="panel">
-        <h2>PvP buy-in</h2>
-        <p>Sign a server challenge with your WIF, then pay the escrow in a BRC-62 BEEF package. Kills are counted only from the dedicated server log.</p>
+        <h2 id="joinTitle">Join arena</h2>
+        <p id="joinCopy">Sign a server challenge with your WIF. The handshake is checked against the on-chain lobby record before you enter.</p>
         <dl class="stats">
+          <div><dt>Game mode</dt><dd id="gameModeOut">—</dd></div>
           <div><dt>Buy-in</dt><dd id="buyInOut">—</dd></div>
-          <div><dt>Frag bounty</dt><dd id="bountyOut">—</dd></div>
+          <div><dt>Frag reward</dt><dd id="bountyOut">—</dd></div>
           <div><dt>Escrow</dt><dd id="escrowOut">—</dd></div>
+          <div><dt>Server key</dt><dd id="serverKeyOut">—</dd></div>
+          <div><dt>Build</dt><dd id="buildHashOut">—</dd></div>
         </dl>
-        <button id="buyInBtn" type="button">Sign, pay buy-in, enter arena</button>
+        <button id="buyInBtn" type="button">Sign and enter arena</button>
         <p id="buyInStatus" class="status"></p>
+      </article>
+
+      <article class="panel span-2">
+        <div class="row spread">
+          <h2>On-chain server browser</h2>
+          <button id="refreshLobbyBtn" type="button" class="ghost">Refresh servers</button>
+        </div>
+        <p class="notice">Verified <code>Q3BSV_LOBBY_V1</code> announcements from the shared registry. Live player counts come from each server’s <code>/status</code>.</p>
+        <p id="lobbyMeta" class="notice">Loading registry…</p>
+        <div id="serverList" class="server-list"></div>
+        <p id="lobbyStatus" class="status"></p>
       </article>
     </section>
 
@@ -55,12 +69,14 @@
       <aside class="hud">
         <h2>Session</h2>
         <dl class="stats">
+          <div><dt>Mode</dt><dd id="hudMode">—</dd></div>
           <div><dt>Address</dt><dd id="hudAddress">—</dd></div>
           <div><dt>Handle</dt><dd id="hudHandle">—</dd></div>
           <div><dt>Session sats</dt><dd id="hudBalance">—</dd></div>
           <div><dt>Kills / Deaths</dt><dd id="hudKd">0 / 0</dd></div>
         </dl>
         <button id="cashOutBtn" type="button">Cash Out &amp; Exit</button>
+        <button id="backLobbyBtn" type="button" class="ghost hidden">Back to lobby</button>
         <p class="notice">Esc releases the mouse so this button can be clicked.</p>
         <h3>Payout log</h3>
         <ol id="eventLog" class="log"></ol>

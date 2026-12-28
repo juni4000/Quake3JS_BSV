@@ -45,7 +45,16 @@ export function parseGameLogLine(line) {
   if (m) {
     const info = m[2];
     const nameMatch = info.match(/(?:^|\\)n\\([^\\]*)/);
-    return { type: 'userinfo', clientNum: Number(m[1]), name: nameMatch ? nameMatch[1] : '' };
+    const ticketMatch = info.match(/(?:^|\\)bsvticket\\([^\\]*)/);
+    const skillMatch = info.match(/(?:^|\\)skill\\([^\\]*)/);
+    return {
+      type: 'userinfo',
+      clientNum: Number(m[1]),
+      name: nameMatch ? nameMatch[1] : '',
+      ticket: ticketMatch ? ticketMatch[1] : '',
+      bot: Boolean(skillMatch),
+      userinfo: info,
+    };
   }
   m = text.match(/Kill:\s+(\d+)\s+(\d+)\s+(\d+):\s+(.*) killed (.*) by (\S+)/);
   if (m) {

@@ -1,0 +1,250 @@
+import { P2PKH, PrivateKey, Transaction } from '@bsv/sdk';
+import { advertisedBuyInSats, advertisedFragSats, addressNetwork, config, isLocalMode } from './config.js';
+import { getDb, metaGet, metaSet } from './db.js';
+import {
+  acceptIncomingTx,
+  beefForTxid,
+  getEscrowKey,
+  listLocalTransactions,
+  loadParentTransaction,
+  lockingScriptForAddress,
+  spendableUtxos,
+} from './chain.js';
+import { computeBuildHash, getServerIdentityKey, serverPubKey } from './identity.js';
+import { gameStatus } from './game.js';
+import {
+  dedupeLobbyAnnouncements,
+  lobbyOpReturnScript,
+  parseLobbyTransaction,
+  paysRegistryAddress,
+  signLobbyAnnouncement,
+  verifyLobbyAnnouncement,
+} from './lobby-protocol.js';
+
+let lastFingerprint = '';
+let refreshTimer = null;
+
+export function getLobbyRegistryAddress() {
+  if (config.lobbyRegistryAddress) return config.lobbyRegistryAddress;
+  let wif = metaGet('lobby_registry_wif');
+  if (!wif) {
+    const key = PrivateKey.fromRandom();
+    wif = key.toWif();
+    metaSet('lobby_registry_wif', wif);
+  }
+  return PrivateKey.fromWif(wif).toAddress(addressNetwork());
+}
+
+function publicHttpUrl() {
+  if (config.publicHttpUrl) return config.publicHttpUrl.replace(/\/$/, '');
+  return `http://127.0.0.1:${config.httpPort}`;
+}
+
+function publicWsUrl() {
+  if (config.publicWsUrl) return config.publicWsUrl;
+  return `ws://127.0.0.1:${config.gameWsPort}`;
+}
+
+export function currentLobbyFields(status = 'online') {
+  const game = gameStatus();
+  return {
+    name: config.serverName,
+    wsUrl: publicWsUrl(),
+    httpUrl: publicHttpUrl(),
+    mode: config.gameMode,
+    map: game.mapName || config.mapName || '',
+    buyInSats: advertisedBuyInSats(),
+    fragBountySats: advertisedFragSats(),
+    maxPlayers: config.maxPlayers,
+    serverPubKey: serverPubKey(),
+    buildHash: computeBuildHash(),
+    status,
+    timestamp: Date.now(),
+  };
+}
+
+function configFingerprint() {
+  const fields = currentLobbyFields('online');
+  return JSON.stringify({
+    ...fields,
+    timestamp: 0,
+    networkMode: config.networkMode,
+    registry: getLobbyRegistryAddress(),
+  });
+}
+
+async function buildLobbyTransaction(announcement) {
+  const payer = getEscrowKey();
+  const fromAddress = payer.toAddress(addressNetwork());
+  const registryAddress = getLobbyRegistryAddress();
+  const utxos = await spendableUtxos(fromAddress);
+  if (!utxos.length) throw new Error('Escrow wallet has no spendable outputs for lobby announce');
+
+  const tx = new Transaction();
+  let collected = 0;
+  const dust = config.lobbyDustSats;
+  for (const utxo of utxos) {
+    const parent = isLocalMode()
+      ? Transaction.fromHexBEEF(beefForTxid(utxo.txid))
+      : await loadParentTransaction(utxo.txid);
+    tx.addInput({
+      sourceTransaction: parent,
+      sourceOutputIndex: utxo.vout,
+      unlockingScriptTemplate: new P2PKH().unlock(payer),
+      sequence: 0xffffffff,
+    });
+    collected += utxo.satoshis;
+    if (collected >= dust + config.feeSats + 200) break;
+  }
+  if (collected < dust + config.feeSats) {
+    throw new Error('Escrow cannot fund lobby announcement');
+  }
+  tx.addOutput({
+    lockingScript: lockingScriptForAddress(registryAddress),
+    satoshis: dust,
+  });
+  tx.addOutput({
+    lockingScript: lobbyOpReturnScript(announcement),
+    satoshis: 0,
+  });
+  if (collected - dust - config.feeSats >= 1) {
+    tx.addP2PKHOutput(fromAddress);
+  }
+  await tx.fee(config.feeSats);
+  await tx.sign();
+  return tx;
+}
+
+function persistLobbyTx(tx, announcement) {
+  getDb().prepare(`
+    INSERT INTO lobby_txs(txid, raw_hex, payload_json, server_pubkey, status, timestamp, created_at)
+    VALUES(?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(txid) DO UPDATE SET
+      raw_hex = excluded.raw_hex,
+      payload_json = excluded.payload_json,
+      server_pubkey = excluded.server_pubkey,
+      status = excluded.status,
+      timestamp = excluded.timestamp
+  `).run(
+    tx.id('hex'),
+    tx.toHex(),
+    JSON.stringify(announcement),
+    announcement.serverPubKey,
+    announcement.status,
+    announcement.timestamp,
+    Date.now(),
+  );
+}
+
+export async function announceLobby(status = 'online') {
+  if (!config.lobbyAnnounce && status === 'online') {
+    return { skipped: true, reason: 'LOBBY_ANNOUNCE disabled' };
+  }
+  const identity = getServerIdentityKey();
+  const announcement = signLobbyAnnouncement(identity, currentLobbyFields(status));
+  const tx = await buildLobbyTransaction(announcement);
+  const accepted = await acceptIncomingTx(tx);
+  persistLobbyTx(tx, announcement);
+  lastFingerprint = status === 'online' ? configFingerprint() : lastFingerprint;
+  return {
+    txid: accepted.txid || tx.id('hex'),
+    announcement,
+    registryAddress: getLobbyRegistryAddress(),
+  };
+}
+
+function readLocalLobbyAnnouncements() {
+  const registryScript = lockingScriptForAddress(getLobbyRegistryAddress()).toHex();
+  const found = [];
+  for (const row of listLocalTransactions()) {
+    let tx;
+    try {
+      tx = Transaction.fromHex(row.raw_hex);
+    } catch {
+      continue;
+    }
+    if (!paysRegistryAddress(tx, registryScript)) continue;
+    const parsed = parseLobbyTransaction(tx);
+    if (!parsed) continue;
+    found.push({ txid: row.txid, announcement: parsed });
+  }
+  const stored = getDb().prepare('SELECT txid, payload_json FROM lobby_txs').all();
+  for (const row of stored) {
+    try {
+      found.push({ txid: row.txid, announcement: JSON.parse(row.payload_json) });
+    } catch {
+      // Ignore corrupt rows; chain scan remains authoritative.
+    }
+  }
+  return found;
+}
+
+async function fetchJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Lobby fetch failed ${res.status} for ${url}`);
+  return res.json();
+}
+
+async function fetchText(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Lobby fetch failed ${res.status} for ${url}`);
+  return (await res.text()).trim();
+}
+
+async function readLiveLobbyAnnouncements() {
+  const registry = getLobbyRegistryAddress();
+  const net = config.networkMode === 'main' ? 'main' : 'test';
+  const history = await fetchJson(`https://api.whatsonchain.com/v1/bsv/${net}/address/${registry}/history`);
+  const rows = Array.isArray(history) ? history.slice(0, 80) : [];
+  const found = [];
+  for (const row of rows) {
+    const txid = row.tx_hash || row.txid;
+    if (!txid) continue;
+    try {
+      const hex = await fetchText(`https://api.whatsonchain.com/v1/bsv/${net}/tx/hash/${txid}/hex`);
+      const tx = Transaction.fromHex(hex);
+      const registryScript = lockingScriptForAddress(registry).toHex();
+      if (!paysRegistryAddress(tx, registryScript)) continue;
+      const parsed = parseLobbyTransaction(tx);
+      if (!parsed) continue;
+      found.push({ txid, announcement: parsed });
+    } catch {
+      // Skip unreadable history entries.
+    }
+  }
+  return found;
+}
+
+export async function listLobbyServers() {
+  const raw = isLocalMode() ? readLocalLobbyAnnouncements() : await readLiveLobbyAnnouncements();
+  const servers = dedupeLobbyAnnouncements(raw, { ttlMs: config.lobbyTtlMs });
+  return {
+    registryAddress: getLobbyRegistryAddress(),
+    ttlMs: config.lobbyTtlMs,
+    localSpv: isLocalMode(),
+    servers,
+  };
+}
+
+export function verifyStoredAnnouncement(announcement) {
+  return verifyLobbyAnnouncement(announcement);
+}
+
+export async function refreshLobbyIfNeeded() {
+  const fingerprint = configFingerprint();
+  if (fingerprint === lastFingerprint) return null;
+  return announceLobby('online');
+}
+
+export function startLobbyAnnouncer() {
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = setInterval(() => {
+    refreshLobbyIfNeeded().catch((err) => console.error('lobby refresh failed', err));
+  }, Math.max(15_000, Math.min(config.lobbyRefreshMs, config.lobbyTtlMs / 2)));
+  return refreshTimer;
+}
+
+export function stopLobbyAnnouncer() {
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = null;
+}

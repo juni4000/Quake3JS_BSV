@@ -1,6 +1,8 @@
 import {
   P2PKH,
   PrivateKey,
+  PublicKey,
+  Signature,
   Transaction,
 } from '@bsv/sdk';
 
@@ -70,4 +72,47 @@ export async function verifyPayoutBeef(beefHex, tracker) {
   const tx = Transaction.fromHexBEEF(beefHex);
   const ok = await tx.verify(tracker);
   return { ok, txid: tx.id('hex') };
+}
+
+function canonicalLobbyPayload(input) {
+  return JSON.stringify({
+    name: String(input.name || ''),
+    wsUrl: String(input.wsUrl || ''),
+    httpUrl: String(input.httpUrl || ''),
+    mode: String(input.mode || ''),
+    map: String(input.map || ''),
+    buyInSats: Number(input.buyInSats),
+    fragBountySats: Number(input.fragBountySats),
+    maxPlayers: Number(input.maxPlayers),
+    serverPubKey: String(input.serverPubKey || ''),
+    buildHash: String(input.buildHash || ''),
+    status: String(input.status || ''),
+    timestamp: Number(input.timestamp),
+  });
+}
+
+export function verifyLobbyAnnouncement(announcement) {
+  const key = PublicKey.fromString(announcement.serverPubKey);
+  const sig = Signature.fromDER(String(announcement.signature), 'hex');
+  return key.verify(canonicalLobbyPayload(announcement), sig, 'utf8');
+}
+
+export function verifyHandshake(handshake, expected = {}) {
+  const canonical = JSON.stringify({
+    serverPubKey: handshake.serverPubKey,
+    buildHash: handshake.buildHash,
+    mode: handshake.mode,
+    map: handshake.map,
+    buyInSats: handshake.buyInSats,
+    fragBountySats: handshake.fragBountySats,
+    nonce: handshake.nonce,
+    timestamp: handshake.timestamp,
+  });
+  const key = PublicKey.fromString(handshake.serverPubKey);
+  const sig = Signature.fromDER(String(handshake.signature), 'hex');
+  if (!key.verify(canonical, sig, 'utf8')) return false;
+  if (expected.serverPubKey && expected.serverPubKey !== handshake.serverPubKey) return false;
+  if (expected.buildHash && expected.buildHash !== handshake.buildHash) return false;
+  if (expected.mode && expected.mode !== handshake.mode) return false;
+  return true;
 }
