@@ -88,8 +88,9 @@ test('frag accounting uses bound client numbers and exit payout is idempotent', 
     beefHex: await buyInBeef(b.player, b.address),
   });
 
-  escrow.bindClient(sessionA.handle, 0);
-  escrow.bindClient(sessionB.handle, 1);
+  assert.equal(escrow.bindClient(sessionA.handle, 0, 'wrong-ticket'), null);
+  escrow.bindClient(sessionA.handle, 0, sessionA.connectToken);
+  escrow.bindClient(sessionB.handle, 1, sessionB.connectToken);
 
   const frag = escrow.recordKill({
     killerNum: 0,

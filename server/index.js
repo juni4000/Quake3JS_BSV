@@ -1,10 +1,10 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { config, isLocalMode } from './config.js';
+import { advertisedBuyInSats, advertisedFragSats, config, isLocalMode } from './config.js';
 
 import { getDb } from './db.js';
-import { issueChallenge, verifyChallenge } from './auth.js';
+import { authenticateRequest, issueChallenge, resolveIdentity } from './auth.js';
 import {
   beefForTxid,
   escrowAddress,
@@ -18,13 +18,43 @@ import {
   localUtxos,
   outputPaysAddress,
 } from './chain.js';
-import { acceptBuyIn, getSession, listTimedOutSessions, recoverUnsettled, settleSession } from './escrow.js';
-import { gameStatus, startGameServer, stopGameServer } from './game.js';
+import {
+  acceptBuyIn,
+  acceptJoin,
+  getSession,
+  listActiveSessions,
+  listTimedOutSessions,
+  recoverUnsettled,
+  sessionAuthMatches,
+  settleSession,
+} from './escrow.js';
+import { gameStatus, kickClient, livePlayerCount, startGameServer, stopGameServer } from './game.js';
 import { startGateway } from './gateway.js';
 import { Transaction } from '@bsv/sdk';
+import { computeBuildHash, serverPubKey } from './identity.js';
+import { issueHandshake } from './handshake.js';
+import {
+  announceLobby,
+  getLobbyRegistryAddress,
+  listLobbyServers,
+  startLobbyAnnouncer,
+  stopLobbyAnnouncer,
+} from './lobby.js';
 
 const app = express();
 app.use(express.json({ limit: '2mb' }));
+app.use(express.text({ type: ['text/plain', 'application/octet-stream'], limit: '1mb' }));
+
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 
 function asyncHandler(fn) {
   return (req, res) => {
@@ -34,25 +64,75 @@ function asyncHandler(fn) {
   };
 }
 
-app.get('/api/health', (_req, res) => {
-  res.json({
+function requestBody(req) {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
+  if (typeof req.body === 'string' && req.body.trim()) {
+    try { return JSON.parse(req.body); } catch { return {}; }
+  }
+  return {};
+}
+
+async function statusPayload() {
+  const game = gameStatus();
+  let players = listActiveSessions().filter((row) => row.client_num != null).length;
+  if (game.running) {
+    try {
+      players = await livePlayerCount();
+    } catch {
+      // Keep session-derived count.
+    }
+  }
+  return {
     ok: true,
-    mode: config.networkMode,
+    name: config.serverName,
+    mode: config.gameMode,
+    networkMode: config.networkMode,
     localSpv: isLocalMode(),
-    buyInSats: config.buyInSats,
-    fragBountySats: config.fragBountySats,
+    map: game.mapName,
+    players,
+    maxPlayers: config.maxPlayers,
+    buyInSats: advertisedBuyInSats(),
+    fragBountySats: advertisedFragSats(),
+    serverPubKey: serverPubKey(),
+    buildHash: computeBuildHash(),
+    httpUrl: config.publicHttpUrl || `http://127.0.0.1:${config.httpPort}`,
+    wsUrl: config.publicWsUrl || `ws://127.0.0.1:${config.gameWsPort}`,
+    registryAddress: getLobbyRegistryAddress(),
+    game,
+    now: Date.now(),
+  };
+}
+
+app.get('/status', asyncHandler(async (_req, res) => {
+  res.json(await statusPayload());
+}));
+
+app.get('/api/health', asyncHandler(async (_req, res) => {
+  const status = await statusPayload();
+  res.json({
+    ...status,
     escrowAddress: escrowAddress(),
-    game: gameStatus(),
+    faucetFragSats: config.faucetFragSats,
+    faucetPayBotFrags: config.faucetPayBotFrags,
+    faucetSessionCapSats: config.faucetSessionCapSats,
+    faucetAntispamSats: config.faucetAntispamSats,
   });
+}));
+
+app.get('/api/handshake', (_req, res) => {
+  res.json(issueHandshake());
 });
+
+app.get('/api/lobby/servers', asyncHandler(async (_req, res) => {
+  res.json(await listLobbyServers());
+}));
 
 app.post('/api/challenge', (_req, res) => {
   res.json(issueChallenge());
 });
 
 app.post('/api/auth', asyncHandler(async (req, res) => {
-  const identity = verifyChallenge(req.body || {});
-  res.json(identity);
+  res.json(authenticateRequest(req.body || {}));
 }));
 
 app.get('/api/wallet/:address', asyncHandler(async (req, res) => {
@@ -87,21 +167,41 @@ app.post('/api/faucet', asyncHandler(async (req, res) => {
   res.json({ ...paid, sats: config.faucetSats });
 }));
 
-app.post('/api/buyin', asyncHandler(async (req, res) => {
-  const { nonce, pubkey, signature, beef } = req.body || {};
-  const identity = verifyChallenge({ nonce, pubkey, signature });
-  const tx = Transaction.fromHexBEEF(beef);
+function assertBuyInSpendsIdentity(tx, address) {
   const spendsOwnOutput = tx.inputs.some((input) => {
     const output = input.sourceTransaction?.outputs?.[input.sourceOutputIndex];
-    return Boolean(output && outputPaysAddress(output, identity.address));
+    return Boolean(output && outputPaysAddress(output, address));
   });
   if (!spendsOwnOutput) {
     throw new Error('Buy-in must spend an output locked to the authenticated address');
   }
+}
+
+app.post('/api/buyin', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const identity = resolveIdentity(body);
+  if (!body.beef) throw new Error('BEEF buy-in required');
+  const tx = Transaction.fromHexBEEF(body.beef);
+  assertBuyInSpendsIdentity(tx, identity.address);
   const session = await acceptBuyIn({
     address: identity.address,
     pubkey: identity.pubkey,
-    beefHex: beef,
+    beefHex: body.beef,
+  });
+  res.json({ session, connect: connectInfo(req) });
+}));
+
+app.post('/api/join', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const identity = resolveIdentity(body);
+  if (body.beef) {
+    const tx = Transaction.fromHexBEEF(body.beef);
+    assertBuyInSpendsIdentity(tx, identity.address);
+  }
+  const session = await acceptJoin({
+    address: identity.address,
+    pubkey: identity.pubkey,
+    beefHex: body.beef,
   });
   res.json({ session, connect: connectInfo(req) });
 }));
@@ -116,7 +216,15 @@ app.get('/api/session/:id', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/session/:id/cashout', asyncHandler(async (req, res) => {
-  const session = await settleSession(req.params.id, 'cashout');
+  const body = requestBody(req);
+  const current = getSession(req.params.id);
+  if (!current) throw new Error('Unknown session');
+  if (current.status === 'active' && !sessionAuthMatches(req.params.id, body.connectToken)) {
+    throw new Error('connectToken required to cash out an active session');
+  }
+  const clientNum = current.clientNum;
+  const session = await settleSession(req.params.id, body.reason || 'cashout');
+  if (clientNum != null) await kickClient(clientNum);
   res.json({ session });
 }));
 
@@ -189,21 +297,49 @@ async function main() {
       settleSession(row.id, 'timeout').catch((err) => console.error('timeout settle failed', err));
     }
   }, 5000);
+
+  try {
+    const announced = await announceLobby('online');
+    if (announced?.txid) {
+      console.log(`lobby announced ${announced.txid} registry=${announced.registryAddress}`);
+    }
+  } catch (err) {
+    console.error('lobby announce failed', err);
+  }
+  startLobbyAnnouncer();
+
   console.log(`gateway ws://0.0.0.0:${gateway.port}`);
   console.log(`game server: ${game.started ? `${game.assets} ${game.mapName}` : game.reason}`);
-  console.log(`escrow ${escrowAddress()} mode=${config.networkMode} buy-in=${config.buyInSats} bounty=${config.fragBountySats}`);
+  console.log(`escrow ${escrowAddress()} network=${config.networkMode} game=${config.gameMode} buy-in=${advertisedBuyInSats()} bounty=${advertisedFragSats()}`);
 
   const server = app.listen(config.httpPort, '0.0.0.0', () => {
     console.log(`arena http://127.0.0.1:${config.httpPort}`);
   });
 
-  const shutdown = () => {
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopLobbyAnnouncer();
+    try {
+      await announceLobby('offline');
+    } catch (err) {
+      console.error('offline lobby announce failed', err);
+    }
+    try {
+      const leftover = listActiveSessions();
+      for (const row of leftover) {
+        await settleSession(row.id, 'shutdown');
+      }
+    } catch (err) {
+      console.error('shutdown settle failed', err);
+    }
     stopGameServer();
     server.close();
     gateway.close();
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => { shutdown().finally(() => process.exit(0)); });
+  process.on('SIGTERM', () => { shutdown().finally(() => process.exit(0)); });
 }
 
 const isDirect = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);

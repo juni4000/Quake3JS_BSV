@@ -10,6 +10,7 @@ let child = null;
 let logOffset = 0;
 let pollTimer = null;
 const pendingNames = new Map(); // clientNum -> name
+const pendingKicks = new Map();
 
 function assetLayout() {
   const demoPak = path.join(config.dataDir, 'baseq3', 'pak0.pk3');
@@ -28,10 +29,12 @@ export function gameStatus() {
   return {
     running: Boolean(child && !child.killed),
     assets: layout?.assets || null,
-    mapName: layout?.mapName || null,
+    mapName: layout?.mapName || config.mapName || 'q3dm1',
     basegame: layout?.basegame || null,
     udpPort: config.gameUdpPort,
     wsPort: config.gameWsPort,
+    mode: config.gameMode,
+    maxPlayers: config.maxPlayers,
   };
 }
 
@@ -64,23 +67,58 @@ export function rcon(command) {
   });
 }
 
+export async function kickClient(clientNum) {
+  try {
+    await rcon(`clientkick ${clientNum}`);
+  } catch {
+    // Dedicated server may be down in tests.
+  }
+}
+
+function scheduleUnboundKick(clientNum) {
+  if (pendingKicks.has(clientNum)) return;
+  const timer = setTimeout(() => {
+    pendingKicks.delete(clientNum);
+    kickClient(clientNum);
+  }, config.bindGraceMs);
+  pendingKicks.set(clientNum, timer);
+}
+
+function clearPendingKick(clientNum) {
+  const timer = pendingKicks.get(clientNum);
+  if (timer) clearTimeout(timer);
+  pendingKicks.delete(clientNum);
+}
+
 async function handleEvent(event) {
   if (!event) return;
   if (event.type === 'userinfo') {
     pendingNames.set(event.clientNum, event.name);
+    if (event.bot) {
+      clearPendingKick(event.clientNum);
+      return;
+    }
     const session = getSessionByHandle(event.name);
-    if (session && session.status === 'active') bindClient(event.name, event.clientNum);
+    if (session && session.status === 'active') {
+      const bound = bindClient(event.name, event.clientNum, event.ticket);
+      if (bound) {
+        clearPendingKick(event.clientNum);
+        return;
+      }
+    }
+    scheduleUnboundKick(event.clientNum);
     return;
   }
   if (event.type === 'kill') {
     const result = recordKill(event);
     if (result?.victimBroke && result.victimId) {
-      try { await rcon(`clientkick ${event.victimNum}`); } catch { /* server may be down in tests */ }
+      await kickClient(event.victimNum);
     }
     return;
   }
   if (event.type === 'disconnect') {
     pendingNames.delete(event.clientNum);
+    clearPendingKick(event.clientNum);
     await settleByClient(event.clientNum, 'disconnect');
   }
 }
@@ -127,7 +165,8 @@ export function startGameServer() {
     '+set', 'g_log', 'games.log',
     '+set', 'g_logSync', '1',
     '+set', 'logfile', '1',
-    '+set', 'sv_hostname', 'BSV Arena',
+    '+set', 'sv_hostname', config.serverName,
+    '+set', 'sv_maxclients', String(config.maxPlayers),
     '+set', 'rconpassword', config.rconPassword,
     '+set', 'bot_enable', '1',
     '+set', 'bot_minplayers', String(config.botMinPlayers),
@@ -164,6 +203,20 @@ export function startGameServer() {
 export function stopGameServer() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
+  for (const timer of pendingKicks.values()) clearTimeout(timer);
+  pendingKicks.clear();
   if (child) child.kill('SIGTERM');
   child = null;
+}
+
+export async function livePlayerCount() {
+  try {
+    const text = await rcon('status');
+    const lines = String(text).split('\n').filter((line) => /^\s*\d+\s+/.test(line));
+    if (lines.length) return lines.length;
+  } catch {
+    // Fall through to session count.
+  }
+  const { listActiveSessions } = await import('./escrow.js');
+  return listActiveSessions().filter((row) => row.client_num != null).length;
 }

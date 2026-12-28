@@ -5,6 +5,13 @@ import { config } from './config.js';
 
 let db;
 
+function ensureColumn(database, table, column, ddl) {
+  const cols = database.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((col) => col.name === column)) {
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+  }
+}
+
 export function getDb() {
   if (db) return db;
   const dbPath = process.env.DB_PATH || config.dbPath;
@@ -21,6 +28,13 @@ export function getDb() {
       nonce TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,
       used INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS auth_tokens (
+      token TEXT PRIMARY KEY,
+      address TEXT NOT NULL,
+      pubkey TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
@@ -66,7 +80,32 @@ export function getDb() {
       outpoint TEXT PRIMARY KEY,
       spending_txid TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS lobby_txs (
+      txid TEXT PRIMARY KEY,
+      raw_hex TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      server_pubkey TEXT NOT NULL,
+      status TEXT NOT NULL,
+      timestamp INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS faucet_wallet_stats (
+      address TEXT PRIMARY KEY,
+      last_payout_at INTEGER NOT NULL DEFAULT 0,
+      day_key TEXT NOT NULL,
+      day_paid INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS faucet_victim_kills (
+      session_id TEXT NOT NULL,
+      victim_key TEXT NOT NULL,
+      kills INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (session_id, victim_key)
+    );
   `);
+  ensureColumn(db, 'challenges', 'used_at', 'used_at INTEGER');
+  ensureColumn(db, 'sessions', 'game_mode', "game_mode TEXT NOT NULL DEFAULT 'pvp'");
+  ensureColumn(db, 'sessions', 'connect_token', 'connect_token TEXT');
+  ensureColumn(db, 'sessions', 'auth_token', 'auth_token TEXT');
   return db;
 }
 

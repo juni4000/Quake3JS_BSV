@@ -36,4 +36,7 @@ test('parses authoritative dedicated-server log lines', () => {
   });
   assert.equal(parseGameLogLine('ClientDisconnect: 3').clientNum, 3);
   assert.equal(parseGameLogLine('ClientUserinfoChanged: 2 n\\Pabc123\\t\\0').name, 'Pabc123');
+  const bound = parseGameLogLine('ClientUserinfoChanged: 2 n\\Pabc123\\t\\0\\bsvticket\\tok123\\skill\\');
+  assert.equal(bound.ticket, 'tok123');
+  assert.equal(bound.bot, true);
 });
