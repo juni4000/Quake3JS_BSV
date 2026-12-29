@@ -42,15 +42,124 @@ export function signChallenge(wallet, message) {
   return sig.toDER('hex');
 }
 
+export const BUYIN_ANCESTRY_MAX_DEPTH = 6;
+export const BUYIN_ANCESTRY_MAX_NODES = 24;
+
+function txidOf(tx) {
+  if (!tx) return '';
+  if (typeof tx.id === 'function') return tx.id('hex');
+  return String(tx.txid || '');
+}
+
+export function sortBuyInUtxos(utxos) {
+  return [...utxos].sort((a, b) => {
+    const aConfirmed = Number(a.height) > 0 ? 1 : 0;
+    const bConfirmed = Number(b.height) > 0 ? 1 : 0;
+    if (aConfirmed !== bConfirmed) return bConfirmed - aConfirmed;
+    if (b.satoshis !== a.satoshis) return b.satoshis - a.satoshis;
+    return String(a.txid || '').localeCompare(String(b.txid || ''));
+  });
+}
+
+function walkAncestry(tx, depth, path, nodes, proven, ids) {
+  if (!tx) throw new Error('BEEF missing ancestor transaction');
+  if (depth > BUYIN_ANCESTRY_MAX_DEPTH) throw new Error('BEEF ancestry walk exceeded depth limit');
+  const txid = txidOf(tx);
+  if (!txid) throw new Error('BEEF ancestor is missing a txid');
+  if (path.has(txid)) throw new Error(`BEEF ancestry cycle at ${txid}`);
+  if (proven.has(txid)) return;
+  nodes.count += 1;
+  ids.add(txid);
+  if (nodes.count > BUYIN_ANCESTRY_MAX_NODES) throw new Error('BEEF ancestry walk exceeded node limit');
+  path.add(txid);
+  try {
+    if (tx.merklePath) {
+      proven.add(txid);
+      return;
+    }
+    if (!tx.inputs?.length) throw new Error('BEEF missing merkle proof ancestry');
+    for (const input of tx.inputs) {
+      const parentId = input.sourceTXID || txidOf(input.sourceTransaction);
+      if (!parentId || parentId === '00'.repeat(32)) {
+        throw new Error('BEEF payment cannot spend a coinbase-style input');
+      }
+      if (!input.sourceTransaction) throw new Error(`BEEF missing parent transaction ${parentId}`);
+      walkAncestry(input.sourceTransaction, depth + 1, path, nodes, proven, ids);
+    }
+    proven.add(txid);
+  } finally {
+    path.delete(txid);
+  }
+}
+
+export function measureBeefAncestry(beefHex) {
+  const tx = Transaction.fromHexBEEF(beefHex);
+  const path = new Set();
+  const proven = new Set();
+  const nodes = { count: 0 };
+  const ids = new Set();
+  let maxDepth = 0;
+  if (tx.merklePath) {
+    ids.add(txidOf(tx));
+    return { depth: 0, nodes: 1, ids };
+  }
+  for (const input of tx.inputs || []) {
+    if (!input.sourceTransaction) {
+      throw new Error(`BEEF missing parent transaction ${input.sourceTXID || ''}`);
+    }
+    walkAncestry(input.sourceTransaction, 1, path, nodes, proven, ids);
+    maxDepth = Math.max(maxDepth, 1);
+  }
+  return { depth: maxDepth, nodes: nodes.count, ids };
+}
+
+function ancestryFits(existingIds, nextIds) {
+  const merged = new Set(existingIds);
+  for (const id of nextIds) merged.add(id);
+  return merged.size <= BUYIN_ANCESTRY_MAX_NODES;
+}
+
+export async function collectBuyInCoins({ utxos, loadBeef, buyInSats, feeSats }) {
+  if (!utxos.length) throw new Error('No spendable outputs. Use the local faucet or fund this address.');
+  const parentBeefByTxid = {};
+  const selected = [];
+  const ancestryIds = new Set();
+  let collected = 0;
+  const target = buyInSats + feeSats;
+  for (const utxo of sortBuyInUtxos(utxos)) {
+    if (collected >= target + 200) break;
+    let beef = parentBeefByTxid[utxo.txid];
+    if (!beef) {
+      try {
+        beef = await loadBeef(utxo.txid);
+        const measured = measureBeefAncestry(beef);
+        if (!ancestryFits(ancestryIds, measured.ids)) continue;
+        parentBeefByTxid[utxo.txid] = beef;
+        for (const id of measured.ids) ancestryIds.add(id);
+      } catch {
+        continue;
+      }
+    }
+    selected.push(utxo);
+    collected += utxo.satoshis;
+  }
+  if (collected < target) throw new Error('Insufficient balance for buy-in and fee');
+  return { utxos: selected, parentBeefByTxid };
+}
+
 export async function buildBuyInBeef({ wallet, utxos, parentBeefByTxid, escrowAddress, buyInSats, feeSats }) {
   if (!utxos.length) throw new Error('No spendable outputs. Use the local faucet or fund this address.');
   const tx = new Transaction();
   let collected = 0;
-  const sorted = [...utxos].sort((a, b) => b.satoshis - a.satoshis);
-  for (const utxo of sorted) {
+  for (const utxo of sortBuyInUtxos(utxos)) {
     const parentHex = parentBeefByTxid[utxo.txid];
-    if (!parentHex) throw new Error(`Missing BEEF ancestry for ${utxo.txid}`);
-    const parent = Transaction.fromHexBEEF(parentHex);
+    if (!parentHex) continue;
+    let parent;
+    try {
+      parent = Transaction.fromHexBEEF(parentHex);
+    } catch {
+      continue;
+    }
     tx.addInput({
       sourceTransaction: parent,
       sourceOutputIndex: utxo.vout,

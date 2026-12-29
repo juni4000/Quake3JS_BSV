@@ -197,6 +197,7 @@ The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulka
 - faucet diminishing rewards, session caps, bot-frag default, and payout limits
 - free-play join with zero payout
 - idempotent exit payouts and SPV verification of the payout BEEF
+- live lobby WhatsOnChain history/hex reads, escrow spend serialization, and buy-in coin selection
 
 ## Limits
 

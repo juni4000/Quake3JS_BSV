@@ -9,6 +9,7 @@ import {
   verifyBeefPayment,
   walletBalance,
 } from './chain.js';
+
 import { applyFaucetSessionCap, faucetPayoutAllowed, faucetRewardForKill } from './modes.js';
 
 function now() {
@@ -363,14 +364,26 @@ export async function settleSession(sessionId, reason = 'exit') {
     let payoutTxid = null;
     let payoutBeef = null;
     if (payout.satoshis > 0) {
-      const paid = await buildAndBroadcastPayout({ toAddress: row.address, satoshis: payout.satoshis });
+      const paid = await buildAndBroadcastPayout({
+        toAddress: row.address,
+        satoshis: payout.satoshis,
+        existingHex: row.pending_payout_hex || null,
+        onBuilt: async (tx) => {
+          db.prepare(`
+            UPDATE sessions
+            SET pending_payout_txid = ?, pending_payout_hex = ?
+            WHERE id = ?
+          `).run(tx.id('hex'), tx.toHex(), sessionId);
+        },
+      });
       payoutTxid = paid.txid;
       payoutBeef = paid.beef;
       if ((row.game_mode || 'pvp') === 'faucet') recordWalletPayout(row.address, payout.satoshis);
     }
     db.prepare(`
       UPDATE sessions
-      SET status = 'settled', payout_txid = ?, payout_beef = ?, settled_at = ?, client_num = NULL, connect_token = NULL, bind_token = NULL
+      SET status = 'settled', payout_txid = ?, payout_beef = ?, settled_at = ?, client_num = NULL, connect_token = NULL, bind_token = NULL,
+          pending_payout_txid = NULL, pending_payout_hex = NULL
       WHERE id = ?
     `).run(payoutTxid, payoutBeef, now(), sessionId);
     db.prepare('INSERT INTO ledger(session_id, kind, amount, note, created_at) VALUES(?, ?, ?, ?, ?)').run(
@@ -381,7 +394,15 @@ export async function settleSession(sessionId, reason = 'exit') {
       : `Settled with zero payout (${reason}${payout.reason && payout.reason !== 'pvp' ? `, ${payout.reason}` : ''})`);
     return publicSession(sessionRow(sessionId));
   } catch (error) {
-    db.prepare(`UPDATE sessions SET status = 'active' WHERE id = ? AND status = 'settling'`).run(sessionId);
+    if (!error.ambiguous) {
+      db.prepare(`
+        UPDATE sessions
+        SET status = 'active', pending_payout_txid = NULL, pending_payout_hex = NULL
+        WHERE id = ? AND status = 'settling'
+      `).run(sessionId);
+    } else {
+      db.prepare(`UPDATE sessions SET status = 'active' WHERE id = ? AND status = 'settling'`).run(sessionId);
+    }
     addEvent(sessionId, `Payout failed: ${error.message}`);
     throw error;
   }
@@ -400,14 +421,27 @@ export function listTimedOutSessions(nowMs, joinTimeoutMs) {
   `).all(nowMs - joinTimeoutMs);
 }
 
-export async function recoverUnsettled() {
-  const rows = getDb().prepare(`SELECT id FROM sessions WHERE status IN ('active', 'settling')`).all();
+export function listRecoverableSessions() {
+  return getDb().prepare(`SELECT * FROM sessions WHERE status IN ('active', 'settling')`).all();
+}
+
+export async function settleRecoverableSessions(reason = 'restart') {
+  const rows = listRecoverableSessions();
   const results = [];
   for (const row of rows) {
-    getDb().prepare(`UPDATE sessions SET status = 'active' WHERE id = ? AND status = 'settling'`).run(row.id);
-    results.push(await settleSession(row.id, 'restart'));
+    try {
+      getDb().prepare(`UPDATE sessions SET status = 'active' WHERE id = ? AND status = 'settling'`).run(row.id);
+      results.push(await settleSession(row.id, reason));
+    } catch (err) {
+      console.error(`${reason} settle failed`, row.id, err);
+      results.push({ id: row.id, status: 'active', error: err.message || String(err) });
+    }
   }
   return results;
+}
+
+export async function recoverUnsettled() {
+  return settleRecoverableSessions('restart');
 }
 
 export function sessionAuthMatches(sessionId, token) {

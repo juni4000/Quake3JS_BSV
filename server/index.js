@@ -26,6 +26,7 @@ import {
   listTimedOutSessions,
   recoverUnsettled,
   sessionAuthMatches,
+  settleRecoverableSessions,
   settleSession,
 } from './escrow.js';
 import { gameStatus, kickClient, livePlayerCount, startGameServer, stopGameServer } from './game.js';
@@ -332,10 +333,7 @@ async function main() {
       console.error('offline lobby announce failed', err);
     }
     try {
-      const leftover = listActiveSessions();
-      for (const row of leftover) {
-        await settleSession(row.id, 'shutdown');
-      }
+      await settleRecoverableSessions('shutdown');
     } catch (err) {
       console.error('shutdown settle failed', err);
     }

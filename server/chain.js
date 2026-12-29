@@ -36,10 +36,39 @@ class LocalChainTracker {
   }
 }
 
+function retryingWhatsOnChainClient() {
+  return {
+    async request(url, options = {}) {
+      let lastStatus = 0;
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const res = await fetch(url, {
+          method: options.method || 'GET',
+          headers: options.headers,
+          body: options.data === undefined ? undefined : JSON.stringify(options.data),
+        });
+        lastStatus = res.status;
+        if (res.status === 429) {
+          await new Promise((resolve) => setTimeout(resolve, 750 * (2 ** attempt)));
+          continue;
+        }
+        const text = await res.text();
+        let data = text;
+        try {
+          data = text ? JSON.parse(text) : text;
+        } catch {
+          data = text;
+        }
+        return { ok: res.ok, status: res.status, statusText: res.statusText, data };
+      }
+      return { ok: false, status: lastStatus || 429, statusText: 'Too Many Requests', data: null };
+    },
+  };
+}
+
 export function getChainTracker() {
   if (isLocalMode()) return new LocalChainTracker();
   const net = config.networkMode === 'main' ? 'main' : 'test';
-  return new WhatsOnChain(net);
+  return new WhatsOnChain(net, { httpClient: retryingWhatsOnChainClient() });
 }
 
 export async function chainHeight() {
@@ -390,17 +419,122 @@ export async function verifyBeefPayment({ beefHex, expectedAddress, minimumSats,
   return { tx, txid: tx.id('hex'), paid };
 }
 
+const RAW_TX_CACHE_LIMIT = 512;
+const rawTxCache = new Map();
+const escrowSpentOutpoints = new Set();
+const escrowCreatedOutputs = [];
+const escrowKnownTxs = new Map();
+let escrowSpendTail = Promise.resolve();
+
+function outpointKey(txid, vout) {
+  return `${txid}:${vout}`;
+}
+
+function cacheRawTx(txid, hex) {
+  if (!txid || !hex) return;
+  if (rawTxCache.has(txid)) rawTxCache.delete(txid);
+  rawTxCache.set(txid, hex);
+  while (rawTxCache.size > RAW_TX_CACHE_LIMIT) {
+    const oldest = rawTxCache.keys().next().value;
+    rawTxCache.delete(oldest);
+  }
+}
+
+function cachedRawTx(txid) {
+  const hex = rawTxCache.get(txid);
+  if (!hex) return null;
+  rawTxCache.delete(txid);
+  rawTxCache.set(txid, hex);
+  return hex;
+}
+
+export function resetLiveChainCaches() {
+  rawTxCache.clear();
+  escrowSpentOutpoints.clear();
+  escrowCreatedOutputs.length = 0;
+  escrowKnownTxs.clear();
+}
+
+export function withEscrowSpend(work) {
+  const run = escrowSpendTail.then(work, work);
+  escrowSpendTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function rememberEscrowSpend(tx, fromAddress) {
+  const txid = tx.id('hex');
+  if (escrowKnownTxs.has(txid)) {
+    return;
+  }
+  escrowKnownTxs.set(txid, tx);
+  for (const input of tx.inputs) {
+    const parentId = input.sourceTXID || input.sourceTransaction?.id('hex');
+    if (!parentId || parentId === '00'.repeat(32)) continue;
+    escrowSpentOutpoints.add(outpointKey(parentId, input.sourceOutputIndex));
+  }
+  tx.outputs.forEach((output, vout) => {
+    if ((output.satoshis || 0) < 1) return;
+    if (!outputPaysAddress(output, fromAddress)) return;
+    escrowCreatedOutputs.push({
+      txid,
+      vout,
+      satoshis: output.satoshis,
+      height: 0,
+      address: fromAddress,
+    });
+  });
+}
+
+function forgetEscrowSpend(tx, fromAddress) {
+  const txid = tx.id('hex');
+  escrowKnownTxs.delete(txid);
+  for (const input of tx.inputs) {
+    const parentId = input.sourceTXID || input.sourceTransaction?.id('hex');
+    if (!parentId || parentId === '00'.repeat(32)) continue;
+    escrowSpentOutpoints.delete(outpointKey(parentId, input.sourceOutputIndex));
+  }
+  for (let i = escrowCreatedOutputs.length - 1; i >= 0; i -= 1) {
+    if (escrowCreatedOutputs[i].txid === txid && escrowCreatedOutputs[i].address === fromAddress) {
+      escrowCreatedOutputs.splice(i, 1);
+    }
+  }
+}
+
+function mergeEscrowUtxos(address, remote) {
+  const seen = new Set();
+  const merged = [];
+  for (const utxo of remote) {
+    const key = outpointKey(utxo.txid, utxo.vout);
+    if (escrowSpentOutpoints.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(utxo);
+  }
+  for (const utxo of escrowCreatedOutputs) {
+    if (utxo.address !== address) continue;
+    const key = outpointKey(utxo.txid, utxo.vout);
+    if (escrowSpentOutpoints.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    merged.push({
+      txid: utxo.txid,
+      vout: utxo.vout,
+      satoshis: utxo.satoshis,
+      height: utxo.height,
+    });
+  }
+  return merged.sort((a, b) => b.satoshis - a.satoshis);
+}
+
 export async function walletBalance(address) {
   if (isLocalMode()) {
     return localUtxos(address).reduce((sum, utxo) => sum + utxo.satoshis, 0);
   }
-  const utxos = await fetchLiveUtxos(address);
+  const utxos = mergeEscrowUtxos(address, await fetchLiveUtxos(address));
   return utxos.reduce((sum, utxo) => sum + utxo.satoshis, 0);
 }
 
 export async function spendableUtxos(address) {
   if (isLocalMode()) return localUtxos(address).sort((a, b) => b.satoshis - a.satoshis);
-  return (await fetchLiveUtxos(address)).sort((a, b) => b.satoshis - a.satoshis);
+  return mergeEscrowUtxos(address, await fetchLiveUtxos(address));
 }
 
 export async function loadParentTransaction(txid) {
@@ -412,8 +546,42 @@ export async function loadParentTransaction(txid) {
   return fetchLiveParent(txid);
 }
 
+export async function loadSpendParent(txid) {
+  if (escrowKnownTxs.has(txid)) return escrowKnownTxs.get(txid);
+  if (isLocalMode()) {
+    const parent = loadTx(txid);
+    if (!parent) throw new Error(`Unknown tx ${txid}`);
+    return hydrateParents(parent);
+  }
+  const hex = await fetchLiveRawTxHex(txid);
+  const tx = Transaction.fromHex(hex);
+  escrowKnownTxs.set(txid, tx);
+  return tx;
+}
+
 export function listLocalTransactions() {
   return getDb().prepare('SELECT txid, raw_hex, height, mined FROM chain_txs WHERE mined = 1').all();
+}
+
+function broadcastFailure(message, { ambiguous = false } = {}) {
+  const error = new Error(message);
+  error.ambiguous = ambiguous;
+  return error;
+}
+
+function looksAmbiguousBroadcast(detail) {
+  return /internal server error|timeout|network|fetch failed|econn|429|5\d\d|temporar/i.test(String(detail || ''));
+}
+
+async function liveTxKnown(txid) {
+  try {
+    const hex = await fetchLiveRawTxHex(txid, { bypassCache: true });
+    return Boolean(hex);
+  } catch (err) {
+    if (String(err.message || err).includes(': 404')) return false;
+    console.error('broadcast confirmation lookup failed', txid, err);
+    return null;
+  }
 }
 
 export async function broadcastTx(tx) {
@@ -427,37 +595,45 @@ export async function broadcastTx(tx) {
   attempts.push(new WhatsOnChainBroadcaster(net));
 
   let lastError = 'broadcast failed';
+  let lastCode = '';
   for (const broadcaster of attempts) {
     const result = await tx.broadcast(broadcaster);
     if (result && result.status === 'success') {
+      cacheRawTx(tx.id('hex'), tx.toHex());
       return { txid: tx.id('hex'), beef: null, broadcast: result };
     }
     lastError = result?.description || result?.code || lastError;
+    lastCode = String(result?.code || '');
   }
-  throw new Error(`Broadcast failed: ${lastError}`);
+
+  const known = await liveTxKnown(tx.id('hex'));
+  if (known) {
+    cacheRawTx(tx.id('hex'), tx.toHex());
+    return { txid: tx.id('hex'), beef: null, broadcast: { status: 'success', alreadyKnown: true } };
+  }
+  const ambiguous = known == null || looksAmbiguousBroadcast(`${lastCode} ${lastError}`);
+  throw broadcastFailure(`Broadcast failed: ${lastError}`, { ambiguous });
 }
 
-export async function buildAndBroadcastPayout({ toAddress, satoshis }) {
-  const key = getEscrowKey();
-  const fromAddress = key.toAddress(addressPrefix());
-  let utxos;
-  if (isLocalMode()) {
-    utxos = localUtxos(fromAddress).sort((a, b) => b.satoshis - a.satoshis);
-  } else {
-    utxos = await fetchLiveUtxos(fromAddress);
+async function attachBestEffortAncestry(tx) {
+  if (isLocalMode()) return;
+  for (const input of tx.inputs) {
+    const parentId = input.sourceTXID || input.sourceTransaction?.id('hex');
+    if (!parentId || parentId === '00'.repeat(32)) continue;
+    try {
+      input.sourceTransaction = await fetchLiveParent(parentId);
+    } catch (err) {
+      console.error('payout ancestry attach skipped', parentId, err.message || err);
+    }
   }
-  if (!utxos.length) throw new Error('Escrow wallet has no spendable outputs');
+}
 
+async function buildEscrowSpendTx({ key, fromAddress, utxos, addOutputs, minCollected, insufficientMessage }) {
+  if (!utxos.length) throw new Error('Escrow wallet has no spendable outputs');
   const tx = new Transaction();
   let collected = 0;
   for (const utxo of utxos) {
-    let parent;
-    if (isLocalMode()) {
-      parent = loadTx(utxo.txid);
-      hydrateParents(parent);
-    } else {
-      parent = await fetchLiveParent(utxo.txid);
-    }
+    const parent = await loadSpendParent(utxo.txid);
     tx.addInput({
       sourceTransaction: parent,
       sourceOutputIndex: utxo.vout,
@@ -465,34 +641,104 @@ export async function buildAndBroadcastPayout({ toAddress, satoshis }) {
       sequence: 0xffffffff,
     });
     collected += utxo.satoshis;
-    if (collected >= satoshis + config.feeSats + 200) break;
+    if (collected >= minCollected) break;
   }
-  if (collected < satoshis + config.feeSats) {
-    throw new Error(`Escrow cannot fund payout of ${satoshis}`);
+  if (collected < minCollected - 200) {
+    throw new Error(insufficientMessage);
   }
-  tx.addP2PKHOutput(toAddress, satoshis);
-  if (collected - satoshis - config.feeSats >= 1) {
-    tx.addP2PKHOutput(fromAddress);
+  if (collected < 1) {
+    throw new Error(insufficientMessage);
   }
+  addOutputs(tx, collected);
   await tx.fee(config.feeSats);
   await tx.sign();
-  const broadcast = await broadcastTx(tx);
-  const beef = isLocalMode() ? beefForTxid(tx.id('hex')) : tx.toHexBEEF();
-  return { txid: tx.id('hex'), beef, broadcast };
+  return tx;
+}
+
+export async function buildAndBroadcastPayout({
+  toAddress,
+  satoshis,
+  existingHex = null,
+  onBuilt = null,
+} = {}) {
+  return withEscrowSpend(async () => {
+    const key = getEscrowKey();
+    const fromAddress = key.toAddress(addressPrefix());
+    let tx;
+    if (existingHex) {
+      tx = Transaction.fromHex(existingHex);
+    } else {
+      const utxos = await spendableUtxos(fromAddress);
+      tx = await buildEscrowSpendTx({
+        key,
+        fromAddress,
+        utxos,
+        minCollected: satoshis + config.feeSats + 200,
+        insufficientMessage: `Escrow cannot fund payout of ${satoshis}`,
+        addOutputs(built, collected) {
+          built.addP2PKHOutput(toAddress, satoshis);
+          if (collected - satoshis - config.feeSats >= 1) {
+            built.addP2PKHOutput(fromAddress);
+          }
+        },
+      });
+    }
+    if (typeof onBuilt === 'function') await onBuilt(tx);
+    rememberEscrowSpend(tx, fromAddress);
+    try {
+      const broadcast = await broadcastTx(tx);
+      await attachBestEffortAncestry(tx);
+      const beef = isLocalMode() ? beefForTxid(tx.id('hex')) : tx.toHexBEEF();
+      return { txid: tx.id('hex'), beef, hex: tx.toHex(), broadcast };
+    } catch (error) {
+      if (!error.ambiguous) forgetEscrowSpend(tx, fromAddress);
+      throw error;
+    }
+  });
+}
+
+export async function buildAndBroadcastLobbyTx(buildTx) {
+  return withEscrowSpend(async () => {
+    const fromAddress = escrowAddress();
+    const tx = await buildTx();
+    rememberEscrowSpend(tx, fromAddress);
+    try {
+      const accepted = await acceptIncomingTx(tx);
+      return { tx, accepted };
+    } catch (error) {
+      if (!error.ambiguous) forgetEscrowSpend(tx, fromAddress);
+      throw error;
+    }
+  });
 }
 
 async function fetchLiveUtxos(address) {
   const net = config.networkMode === 'main' ? 'main' : 'test';
   const url = `https://api.whatsonchain.com/v1/bsv/${net}/address/${address}/unspent`;
-  const res = await fetch(url);
+  const res = await fetchWhatsOnChain(url);
   if (!res.ok) throw new Error(`WhatsOnChain UTXO lookup failed: ${res.status}`);
-  const rows = await res.json();
+  const rows = Array.isArray(res.body) ? res.body : [];
   return rows.map((row) => ({
     txid: row.tx_hash,
     vout: row.tx_pos,
     satoshis: row.value,
     height: row.height,
   }));
+}
+
+export async function fetchLiveRawTxHex(txid, { bypassCache = false } = {}) {
+  if (!bypassCache) {
+    const cached = cachedRawTx(txid);
+    if (cached) return cached;
+  }
+  const net = liveNetwork();
+  const hexRes = await fetchWhatsOnChain(
+    `https://api.whatsonchain.com/v1/bsv/${net}/tx/${txid}/hex`,
+    { asText: true },
+  );
+  if (!hexRes.ok || !hexRes.body) throw new Error(`Failed to fetch parent tx ${txid}: ${hexRes.status}`);
+  cacheRawTx(txid, hexRes.body);
+  return hexRes.body;
 }
 
 const LIVE_ANCESTRY_MAX_DEPTH = 6;
@@ -502,7 +748,7 @@ function liveNetwork() {
   return config.networkMode === 'main' ? 'main' : 'test';
 }
 
-async function fetchWhatsOnChain(url, { asText = false } = {}) {
+export async function fetchWhatsOnChain(url, { asText = false } = {}) {
   let lastStatus = 0;
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const res = await fetch(url);
@@ -542,13 +788,8 @@ async function fetchLiveParent(txid, ctx = { depth: 0, path: new Set(), cache: n
   ctx.nodes.count += 1;
 
   try {
-    const net = liveNetwork();
-    const hexRes = await fetchWhatsOnChain(
-      `https://api.whatsonchain.com/v1/bsv/${net}/tx/${txid}/hex`,
-      { asText: true },
-    );
-    if (!hexRes.ok || !hexRes.body) throw new Error(`Failed to fetch parent tx ${txid}`);
-    const tx = Transaction.fromHex(hexRes.body);
+    const hex = await fetchLiveRawTxHex(txid);
+    const tx = Transaction.fromHex(hex);
     const merklePath = await fetchLiveMerklePath(txid);
     if (merklePath) {
       tx.merklePath = merklePath;
@@ -576,7 +817,7 @@ async function fetchLiveParent(txid, ctx = { depth: 0, path: new Set(), cache: n
 }
 
 export async function liveAddressUtxos(address) {
-  return fetchLiveUtxos(address);
+  return mergeEscrowUtxos(address, await fetchLiveUtxos(address));
 }
 
 export async function liveParentBeef(txid) {
