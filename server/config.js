@@ -38,6 +38,7 @@ export const config = {
   get httpPort() { return intEnv('PORT', 8080); },
   get gameUdpPort() { return intEnv('GAME_UDP_PORT', 27960); },
   get gameWsPort() { return intEnv('GAME_WS_PORT', 27960); },
+  get gameBindAddress() { return strEnv('GAME_BIND_ADDRESS', '127.0.0.1'); },
   get networkMode() { return strEnv('NETWORK_MODE', 'local').toLowerCase(); },
   get gameMode() { return gameMode(); },
   get serverName() { return strEnv('SERVER_NAME', 'BSV Arena'); },

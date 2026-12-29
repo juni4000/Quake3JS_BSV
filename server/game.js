@@ -78,7 +78,7 @@ export function rcon(command, { timeoutMs = 800 } = {}) {
       try { sock.close(); } catch { /* ignore */ }
       reject(err);
     });
-    sock.send(payload, config.gameUdpPort, '127.0.0.1');
+    sock.send(payload, config.gameUdpPort, config.gameBindAddress === '0.0.0.0' ? '127.0.0.1' : config.gameBindAddress);
   });
 }
 
@@ -190,6 +190,9 @@ export function startGameServer() {
 
   const args = [
     '+set', 'dedicated', '1',
+    '+set', 'net_ip', config.gameBindAddress,
+    '+set', 'net_ip6', '::1',
+    '+set', 'net_enabled', '1',
     '+set', 'net_port', String(config.gameUdpPort),
     '+set', 'fs_basepath', config.dataDir,
     '+set', 'fs_homepath', home,

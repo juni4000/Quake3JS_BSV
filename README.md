@@ -132,6 +132,7 @@ The WebSocket gateway forwards game datagrams and a small allowlist of connectio
 | `ARC_API_KEY` | empty | Optional ARC key |
 | `GAME_UDP_PORT` | `27960` | Dedicated server UDP port |
 | `GAME_WS_PORT` | `27960` | Browser WebSocket gateway |
+| `GAME_BIND_ADDRESS` | `127.0.0.1` | ioq3ded IPv4 bind address. Loopback keeps UDP off the public interface so players must use the WebSocket gateway |
 | `RCON_PASSWORD` | generated | Local rcon secret for dumpuser, kicks, and status. Generated when unset. The browser gateway never forwards rcon |
 | `MAP_NAME` | `q3dm1` or `aggressor` | Override the arena map |
 | `MAX_PLAYERS` | `8` | Dedicated-server client cap, also published to the lobby |
@@ -140,7 +141,7 @@ The WebSocket gateway forwards game datagrams and a small allowlist of connectio
 | `BIND_GRACE_MS` | `20000` | Kick a human client that never presents a valid ticket |
 | `CHALLENGE_TTL_MS` | `300000` | WIF challenge lifetime |
 
-The escrow WIF and server identity WIF, when generated locally, are stored in SQLite under `data/arena.sqlite`. Treat that file as a hot wallet.
+The escrow WIF and server identity WIF, when generated locally, are stored in SQLite under `data/arena.sqlite`. Treat that file as a hot wallet. The HTTP server does not publish that database, its WAL/SHM files, or game logs. `/assets` serves only `baseq3`/`baseoa` `.pk3` files and `vm/*.qvm` files.
 
 ## Run locally
 
@@ -187,7 +188,9 @@ The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulka
 - signed handshake `buildHash` / `mode` checks
 - ticket-bound client slots from realistic ioq3 `ClientUserinfoChanged` plus `dumpuser` output, including rejection of a stolen name or ticket and of client-supplied `skill` bot spoofing
 - gateway allowlisting that blocks `rcon` connectionless packets
-- live WhatsOnChain BUMP proofs and unconfirmed-parent ancestry walks
+- live WhatsOnChain BUMP proofs and unconfirmed-parent ancestry walks, including diamond reuse of a shared ancestor
+- allowlisted `/assets` and `/engine` files, with rejection of the SQLite database, logs, traversal, and escaping symlinks
+- loopback-default dedicated-server bind address
 - `Q3BSV_LOBBY_V1` OP_RETURN creation, parsing, signature verification, spoof rejection, TTL/offline dedupe, http/ws URL scheme checks, and re-announce before listing expiry
 - inert lobby/status rendering and rejection of `javascript:` navigation targets
 - frag bounty math, zero clamp, and suicide/world kills
@@ -197,4 +200,4 @@ The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulka
 
 ## Limits
 
-This is a prototype hot-wallet arena. Local mode is the supported way to exercise the full flow without funding a wallet. Live mode expects the escrow WIF to already hold spendable outputs. Confirmed live parents carry BUMP merkle proofs; unconfirmed parents are accepted only when a confirmed ancestor can be proven within the walk limits. Game assets are downloaded at setup time and are not committed. The demo `pak0.pk3` is mounted as `baseq3`, so the client writes a local `q3key` that only passes the engine charset check and skips the CD-key screen. PvP bot frags do not move satoshis; only a kill between two paid sessions does. Faucet bot payouts stay off unless `FAUCET_PAY_BOT_FRAGS=true`.
+This is a prototype hot-wallet arena. Local mode is the supported way to exercise the full flow without funding a wallet. Live mode expects the escrow WIF to already hold spendable outputs. Confirmed live parents carry BUMP merkle proofs. A buy-in may spend an unconfirmed parent when every ancestry path reaches a merkle-proven ancestor within the walk limits. Game assets are downloaded at setup time and are not committed. The demo `pak0.pk3` is mounted as `baseq3`, so the client writes a local `q3key` that only passes the engine charset check and skips the CD-key screen. PvP bot frags do not move satoshis; only a kill between two paid sessions does. Faucet bot payouts stay off unless `FAUCET_PAY_BOT_FRAGS=true`.

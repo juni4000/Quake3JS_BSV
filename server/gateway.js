@@ -79,7 +79,7 @@ export function startGateway() {
         if (isPortAnnouncement(buf)) return;
       }
       if (!shouldForwardClientPacket(buf)) return;
-      udp.send(buf, config.gameUdpPort, '127.0.0.1');
+      udp.send(buf, config.gameUdpPort, config.gameBindAddress === '0.0.0.0' ? '127.0.0.1' : config.gameBindAddress);
     });
 
     const close = () => {

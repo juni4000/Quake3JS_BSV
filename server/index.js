@@ -30,6 +30,7 @@ import {
 } from './escrow.js';
 import { gameStatus, kickClient, livePlayerCount, startGameServer, stopGameServer } from './game.js';
 import { startGateway } from './gateway.js';
+import { resolveEngineAsset, resolveGameAsset, sendAllowedFile } from './assets.js';
 import { Transaction } from '@bsv/sdk';
 import { computeBuildHash, serverPubKey } from './identity.js';
 import { issueHandshake } from './handshake.js';
@@ -273,8 +274,12 @@ function connectInfo(req) {
   };
 }
 
-app.use('/assets', express.static(config.dataDir, { fallthrough: false, index: false }));
-app.use('/engine', express.static(config.engineDir, { fallthrough: false, index: false }));
+app.use('/assets', (req, res) => {
+  sendAllowedFile(res, resolveGameAsset(config.dataDir, req.path));
+});
+app.use('/engine', (req, res) => {
+  sendAllowedFile(res, resolveEngineAsset(config.engineDir, req.path));
+});
 app.use(express.static(config.publicDir));
 
 async function main() {
