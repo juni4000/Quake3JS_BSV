@@ -89,8 +89,8 @@ test('frag accounting uses bound client numbers and exit payout is idempotent', 
   });
 
   assert.equal(escrow.bindClient(sessionA.handle, 0, 'wrong-ticket'), null);
-  escrow.bindClient(sessionA.handle, 0, sessionA.connectToken);
-  escrow.bindClient(sessionB.handle, 1, sessionB.connectToken);
+  escrow.bindClient(sessionA.handle, 0, sessionA.bindTicket);
+  escrow.bindClient(sessionB.handle, 1, sessionB.bindTicket);
 
   const frag = escrow.recordKill({
     killerNum: 0,

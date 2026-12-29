@@ -36,8 +36,8 @@ Arena HTTP :8080
 3. The client checks a signed handshake (`serverPubKey`, `buildHash`, `mode`) against the selected lobby record.
 4. The server issues a nonce. The player signs `q3-bsv-arena:<nonce>` with that WIF. The session payout address is taken from the verified public key.
 5. PvP clients build a buy-in transaction paying the escrow address and submit it as BEEF. Faucet and free modes skip the buy-in unless a faucet anti-spam fee is configured.
-6. The server verifies the BEEF with `Transaction.verify` and a `ChainTracker` (`WhatsOnChain` on testnet/mainnet, or the local mock tracker).
-7. The dedicated server writes `Kill:` and `ClientDisconnect:` lines. Only those lines change session balances. Stock ioquake3 `ClientUserinfoChanged` logs a fixed configstring and does not include custom keys such as `bsvticket`, so the arena reads the connecting client's full userinfo with `rcon dumpuser` and binds the slot only when the Quake name and `bsvticket` match the authenticated session.
+6. The server verifies the BEEF with `Transaction.verify` and a `ChainTracker` (`WhatsOnChain` on testnet/mainnet, or the local mock tracker). Live parent lookups attach WhatsOnChain BUMP merkle proofs; an unconfirmed parent is walked back to a confirmed ancestor within a bounded depth.
+7. The dedicated server writes `Kill:` and `ClientDisconnect:` lines. Only those lines change session balances. Stock ioquake3 `ClientUserinfoChanged` logs a fixed configstring and does not include custom keys such as `bsvticket`, so the arena reads the connecting client's full userinfo with local `rcon dumpuser` and binds the slot only when the Quake name and `bsvticket` match the session bind ticket. The bind ticket is distinct from the cash-out `connectToken`.
 8. Cash Out, disconnect, page hide, timeout, or process restart settles an active session once.
 
 ## Game modes
@@ -74,7 +74,7 @@ Local mode (`NETWORK_MODE=local`, the default) runs a clearly labeled simulated 
 - Buy-ins, lobby announcements, and payouts are verified with the same `Beef` / `ChainTracker` path used on a live network.
 - No real satoshis move.
 
-Live mode uses `@bsv/sdk` `WhatsOnChain` as the chain tracker and broadcasts through ARC when `ARC_URL` is set, otherwise WhatsOnChain.
+Live mode uses `@bsv/sdk` `WhatsOnChain` as the chain tracker and broadcasts through ARC when `ARC_URL` is set, otherwise WhatsOnChain. Confirmed parents are loaded with `/tx/{txid}/proof/bump`. If a parent is still unconfirmed, the lookup walks inputs until a confirmed ancestor supplies a merkle path, then `assertBeefAncestry` and `Transaction.verify` stay strict.
 
 ## Connection and settlement review
 
@@ -84,8 +84,9 @@ Findings from the client ↔ WebSocket gateway ↔ `ioq3ded` lifecycle, and the 
 | --- | --- | --- |
 | Challenge consume was check-then-update | Two concurrent requests could reuse one nonce | Consume is a single SQLite transaction with `used = 0` |
 | Expired challenges stayed in the table and `/api/auth` burned the nonce needed for buy-in | Replay windows and broken login | TTL is enforced, old rows are deleted, `/api/auth` now returns a single-use `authToken` |
-| Session handles were short and unbound to the WIF identity | Another client could join with a stolen/guessed handle and inherit the paid slot | Handles are 64-bit random, join returns a `connectToken`, and the slot binds only when `rcon dumpuser` shows the matching name and `bsvticket` |
-| Unauthenticated humans could occupy arena slots | Griefing and slot theft | Non-bot clients that fail ticket bind, including clients whose `dumpuser` userinfo has no matching `bsvticket`, are kicked after `BIND_GRACE_MS` |
+| Session handles were short and unbound to the WIF identity | Another client could join with a stolen/guessed handle and inherit the paid slot | Handles are 64-bit random, join returns a bind ticket and a separate cash-out `connectToken`, and the slot binds only when local `rcon dumpuser` shows the matching name and `bsvticket` |
+| Unauthenticated humans could occupy arena slots | Griefing and slot theft | Only engine bots identified by the dedicated-server log are exempt. Humans, including clients that put `skill` in userinfo, are kicked after `BIND_GRACE_MS` if the bind ticket does not match |
+| Browser clients could send `rcon` through the WebSocket gateway | A remote player could `dumpuser` another client's bind ticket or kick players | The gateway allowlists needed connectionless commands and drops `rcon` regardless of case or leading whitespace. `RCON_PASSWORD` is generated when unset |
 | No server identity on connect | A fake host could impersonate a listed server | `/api/handshake` signs `serverPubKey`, `buildHash`, and `mode`; the client checks that against the lobby record |
 | Buy-in accepted any payment `>= BUY_IN_SATS` | Over/under payment and script confusion | Escrow locking script must match and the paid amount must equal the expected buy-in or anti-spam fee |
 | Duplicate buy-in detection was racy | The same BEEF could open two sessions | Unique `buyin_txid` plus a transactional insert |
@@ -95,7 +96,7 @@ Findings from the client ↔ WebSocket gateway ↔ `ioq3ded` lifecycle, and the 
 | Gateway close did not itself settle | Relied entirely on the dedicated-server disconnect log | `ClientDisconnect` still settles once; join timeout still covers buy-ins that never bind; shutdown settles leftovers |
 | Process shutdown left the lobby listing online | Stale servers stayed joinable | SIGINT/SIGTERM announce `status=offline` and settle active sessions |
 
-The WebSocket gateway remains a datagram pipe. Economic authority stays on the HTTP session plus the dedicated-server log, now cryptographically bound to the WIF identity.
+The WebSocket gateway forwards game datagrams and a small allowlist of connectionless commands. It does not forward `rcon`. Economic authority stays on the HTTP session plus the dedicated-server log, bound to the WIF identity.
 
 ## Environment
 
@@ -131,7 +132,7 @@ The WebSocket gateway remains a datagram pipe. Economic authority stays on the H
 | `ARC_API_KEY` | empty | Optional ARC key |
 | `GAME_UDP_PORT` | `27960` | Dedicated server UDP port |
 | `GAME_WS_PORT` | `27960` | Browser WebSocket gateway |
-| `RCON_PASSWORD` | `arena-rcon` | Used to kick unbound or zero-balance players |
+| `RCON_PASSWORD` | generated | Local rcon secret for dumpuser, kicks, and status. Generated when unset. The browser gateway never forwards rcon |
 | `MAP_NAME` | `q3dm1` or `aggressor` | Override the arena map |
 | `MAX_PLAYERS` | `8` | Dedicated-server client cap, also published to the lobby |
 | `BOT_MINPLAYERS` | `3` | Fill the arena with bots. PvP bot frags do not move satoshis. |
@@ -184,7 +185,9 @@ The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulka
 - WIF challenge authentication, expiry, and replay rejection
 - BEEF SPV verification, exact escrow amount, duplicate txid rejection, and a tampered package
 - signed handshake `buildHash` / `mode` checks
-- ticket-bound client slots from realistic ioq3 `ClientUserinfoChanged` plus `dumpuser` output, including rejection of a stolen name or ticket
+- ticket-bound client slots from realistic ioq3 `ClientUserinfoChanged` plus `dumpuser` output, including rejection of a stolen name or ticket and of client-supplied `skill` bot spoofing
+- gateway allowlisting that blocks `rcon` connectionless packets
+- live WhatsOnChain BUMP proofs and unconfirmed-parent ancestry walks
 - `Q3BSV_LOBBY_V1` OP_RETURN creation, parsing, signature verification, spoof rejection, TTL/offline dedupe, http/ws URL scheme checks, and re-announce before listing expiry
 - inert lobby/status rendering and rejection of `javascript:` navigation targets
 - frag bounty math, zero clamp, and suicide/world kills
@@ -194,4 +197,4 @@ The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulka
 
 ## Limits
 
-This is a prototype hot-wallet arena. Local mode is the supported way to exercise the full flow without funding a wallet. Live mode expects the escrow WIF to already hold spendable outputs, and WhatsOnChain proof attachment is best-effort until a payout parent is confirmed. Game assets are downloaded at setup time and are not committed. The demo `pak0.pk3` is mounted as `baseq3`, so the client writes a local `q3key` that only passes the engine charset check and skips the CD-key screen. PvP bot frags do not move satoshis; only a kill between two paid sessions does. Faucet bot payouts stay off unless `FAUCET_PAY_BOT_FRAGS=true`.
+This is a prototype hot-wallet arena. Local mode is the supported way to exercise the full flow without funding a wallet. Live mode expects the escrow WIF to already hold spendable outputs. Confirmed live parents carry BUMP merkle proofs; unconfirmed parents are accepted only when a confirmed ancestor can be proven within the walk limits. Game assets are downloaded at setup time and are not committed. The demo `pak0.pk3` is mounted as `baseq3`, so the client writes a local `q3key` that only passes the engine charset check and skips the CD-key screen. PvP bot frags do not move satoshis; only a kill between two paid sessions does. Faucet bot payouts stay off unless `FAUCET_PAY_BOT_FRAGS=true`.

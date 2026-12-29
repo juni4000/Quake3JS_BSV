@@ -461,7 +461,7 @@ async function launchGame(session, connect) {
     '+set', 'r_customheight', '540',
     '+set', 'com_introplayed', '1',
     '+set', 'name', session.handle,
-    '+setu', 'bsvticket', session.connectToken,
+    '+setu', 'bsvticket', session.bindTicket,
     '+connect', `${host}:${connect.port}`,
   ];
   const mode = session.mode || state.health.mode;

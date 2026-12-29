@@ -63,7 +63,6 @@ export function parseDumpUser(text) {
   return {
     name: fields.name || fields.n || '',
     ticket: fields.bsvticket || '',
-    bot: Boolean(fields.skill),
     fields,
   };
 }

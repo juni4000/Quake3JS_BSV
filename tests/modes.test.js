@@ -85,8 +85,8 @@ test('faucet mode pays micro-sats with anti-farm limits and ignores bot frags by
   const sessionB = await escrow.acceptJoin({ address: b.address, pubkey: b.pubkey });
   assert.equal(sessionA.balance, 0);
   assert.equal(sessionA.mode, 'faucet');
-  escrow.bindClient(sessionA.handle, 0, sessionA.connectToken);
-  escrow.bindClient(sessionB.handle, 1, sessionB.connectToken);
+  escrow.bindClient(sessionA.handle, 0, sessionA.bindTicket);
+  escrow.bindClient(sessionB.handle, 1, sessionB.bindTicket);
 
   const first = escrow.recordKill({ killerNum: 0, victimNum: 1, victimName: sessionB.handle, mod: 'MOD_ROCKET' });
   assert.equal(first.moved, 5);
@@ -119,9 +119,9 @@ test('faucet session cap stops further accrual', async () => {
   const sessionA = await escrow.acceptJoin({ address: a.address, pubkey: a.pubkey });
   const sessionB = await escrow.acceptJoin({ address: b.address, pubkey: b.pubkey });
   const sessionC = await escrow.acceptJoin({ address: c.address, pubkey: c.pubkey });
-  escrow.bindClient(sessionA.handle, 0, sessionA.connectToken);
-  escrow.bindClient(sessionB.handle, 1, sessionB.connectToken);
-  escrow.bindClient(sessionC.handle, 2, sessionC.connectToken);
+  escrow.bindClient(sessionA.handle, 0, sessionA.bindTicket);
+  escrow.bindClient(sessionB.handle, 1, sessionB.bindTicket);
+  escrow.bindClient(sessionC.handle, 2, sessionC.bindTicket);
   escrow.recordKill({ killerNum: 0, victimNum: 1, victimName: 'b', mod: 'MOD_ROCKET' });
   escrow.recordKill({ killerNum: 0, victimNum: 2, victimName: 'c', mod: 'MOD_ROCKET' });
   escrow.recordKill({ killerNum: 0, victimNum: 1, victimName: 'b', mod: 'MOD_ROCKET' });
@@ -135,8 +135,8 @@ test('free mode records frags without buy-in or payout', async () => {
   const sessionA = await escrow.acceptJoin({ address: a.address, pubkey: a.pubkey });
   const sessionB = await escrow.acceptJoin({ address: b.address, pubkey: b.pubkey });
   assert.equal(sessionA.balance, 0);
-  escrow.bindClient(sessionA.handle, 0, sessionA.connectToken);
-  escrow.bindClient(sessionB.handle, 1, sessionB.connectToken);
+  escrow.bindClient(sessionA.handle, 0, sessionA.bindTicket);
+  escrow.bindClient(sessionB.handle, 1, sessionB.bindTicket);
   const frag = escrow.recordKill({ killerNum: 0, victimNum: 1, mod: 'MOD_ROCKET' });
   assert.equal(frag.moved, 0);
   assert.equal(escrow.getSession(sessionA.id).kills, 1);

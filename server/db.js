@@ -105,6 +105,7 @@ export function getDb() {
   ensureColumn(db, 'challenges', 'used_at', 'used_at INTEGER');
   ensureColumn(db, 'sessions', 'game_mode', "game_mode TEXT NOT NULL DEFAULT 'pvp'");
   ensureColumn(db, 'sessions', 'connect_token', 'connect_token TEXT');
+  ensureColumn(db, 'sessions', 'bind_token', 'bind_token TEXT');
   ensureColumn(db, 'sessions', 'auth_token', 'auth_token TEXT');
   return db;
 }

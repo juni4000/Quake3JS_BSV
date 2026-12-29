@@ -62,5 +62,13 @@ rate                25000
 `);
   assert.equal(dumped.name, 'P0123456789abcdef');
   assert.equal(dumped.ticket, 'aabbccddeeff00112233445566778899');
-  assert.equal(dumped.bot, false);
+  assert.equal(dumped.bot, undefined);
+
+  const spoofed = parseDumpUser(`userinfo
+--------
+name                P0123456789abcdef
+skill               3
+`);
+  assert.equal(spoofed.bot, undefined);
+  assert.equal(spoofed.fields.skill, '3');
 });

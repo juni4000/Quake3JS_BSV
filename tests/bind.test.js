@@ -79,7 +79,7 @@ test('a real ioq3 userinfo log binds only after dumpuser reveals the matching ti
     name: event.name,
     ticket: event.ticket,
     bot: event.bot,
-    readUserinfo: async () => dumpUserOutput({ name: session.handle, ticket: session.connectToken }),
+    readUserinfo: async () => dumpUserOutput({ name: session.handle, ticket: session.bindTicket }),
   });
   assert.equal(bound.ok, true);
   assert.equal(escrow.getSession(session.id).clientNum, 2);
@@ -116,12 +116,29 @@ test('an outsider cannot bind or occupy another player session from dumpuser out
     name: attackerHandle,
     ticket: '',
     bot: false,
-    readUserinfo: async () => dumpUserOutput({ name: attackerHandle, ticket: victim.connectToken }),
+    readUserinfo: async () => dumpUserOutput({ name: attackerHandle, ticket: victim.bindTicket }),
   });
   assert.equal(wrongHandle.ok, false);
   assert.equal(wrongHandle.reason, 'no-session');
   assert.equal(escrow.getActiveByClient(5), undefined);
 
-  const parsed = parseDumpUser(dumpUserOutput({ name: victim.handle, ticket: victim.connectToken }));
-  assert.equal(parsed.ticket, victim.connectToken);
+  const parsed = parseDumpUser(dumpUserOutput({ name: victim.handle, ticket: victim.bindTicket }));
+  assert.equal(parsed.ticket, victim.bindTicket);
+  assert.notEqual(victim.bindTicket, victim.connectToken);
+});
+
+test('client-supplied skill in dumpuser does not exempt an unbound human', async () => {
+  const session = await fundedSession();
+  const spoofed = await resolveAndBindClient({
+    clientNum: 6,
+    name: 'outsider',
+    ticket: '',
+    bot: false,
+    readUserinfo: async () => dumpUserOutput({ name: 'outsider', ticket: '', bot: true }),
+  });
+  assert.equal(spoofed.ok, false);
+  assert.equal(spoofed.reason, 'no-session');
+  const parsed = parseDumpUser(dumpUserOutput({ name: session.handle, ticket: session.bindTicket, bot: true }));
+  assert.equal(parsed.ticket, session.bindTicket);
+  assert.equal(parsed.bot, undefined);
 });

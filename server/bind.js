@@ -15,7 +15,6 @@ export async function resolveAndBindClient({
 
   if (!resolvedTicket && typeof readUserinfo === 'function') {
     const dumped = parseDumpUser(await readUserinfo(clientNum));
-    if (dumped.bot) return { ok: false, reason: 'bot' };
     if (dumped.name) resolvedName = dumped.name;
     resolvedTicket = dumped.ticket || '';
   }
