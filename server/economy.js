@@ -35,6 +35,39 @@ export function isWorldOrSuicide({ killerNum, victimNum, mod }) {
   return worldMods.has(mod);
 }
 
+export function parseInfostring(info) {
+  const fields = {};
+  const text = String(info || '');
+  const parts = text.split('\\');
+  const start = parts[0] === '' ? 1 : 0;
+  for (let i = start; i + 1 < parts.length; i += 2) {
+    fields[parts[i]] = parts[i + 1];
+  }
+  return fields;
+}
+
+export function parseDumpUser(text) {
+  const raw = String(text || '').replace(/\r/g, '');
+  const fields = {};
+  const infoMatch = raw.match(/(?:^|[\n\s])((?:\\[^\\\n]+\\[^\\\n]*)+)/);
+  if (infoMatch) Object.assign(fields, parseInfostring(infoMatch[1]));
+  for (const line of raw.split('\n')) {
+    const trimmed = line.replace(/\xff/g, '').trim();
+    if (!trimmed || trimmed === 'userinfo' || /^-+$/.test(trimmed) || /^print$/i.test(trimmed)) continue;
+    const padded = trimmed.match(/^(\S+)\s+(.*)$/);
+    if (!padded) continue;
+    const key = padded[1];
+    if (key === 'userinfo' || key === '--------') continue;
+    fields[key] = padded[2];
+  }
+  return {
+    name: fields.name || fields.n || '',
+    ticket: fields.bsvticket || '',
+    bot: Boolean(fields.skill),
+    fields,
+  };
+}
+
 export function parseGameLogLine(line) {
   const text = String(line).replace(/\r/g, '');
   let m = text.match(/ClientConnect:\s+(\d+)/);

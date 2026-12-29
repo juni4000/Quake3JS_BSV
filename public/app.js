@@ -9,6 +9,11 @@ import {
   verifyPayoutBeef,
   walletFromWif,
 } from './wallet.bundle.js';
+import {
+  isJoinableLobbyServer,
+  lobbyCardModel,
+  parseSafeHttpUrl,
+} from './safe-lobby.js';
 
 const state = {
   health: null,
@@ -97,13 +102,24 @@ function renderSession(session) {
 }
 
 async function fetchRemoteStatus(httpUrl) {
+  const safe = parseSafeHttpUrl(httpUrl);
+  if (!safe) return { reachable: false, pingMs: null };
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
-    const res = await fetch(`${httpUrl.replace(/\/$/, '')}/status`, { signal: controller.signal });
+    const statusUrl = new URL('/status', safe);
+    const res = await fetch(statusUrl, { signal: controller.signal });
     const body = await res.json();
-    return { ...body, pingMs: Date.now() - started, reachable: res.ok };
+    const live = body && typeof body === 'object' ? body : {};
+    return {
+      reachable: res.ok,
+      pingMs: Date.now() - started,
+      map: live.map,
+      players: live.players,
+      name: live.name,
+      mode: live.mode,
+    };
   } catch {
     return { reachable: false, pingMs: null };
   } finally {
@@ -111,33 +127,47 @@ async function fetchRemoteStatus(httpUrl) {
   }
 }
 
+function appendMetaLine(parent, text) {
+  const line = document.createElement('div');
+  line.textContent = text;
+  parent.appendChild(line);
+}
+
 function renderServers(servers) {
   const list = $('serverList');
-  list.innerHTML = '';
+  list.replaceChildren();
   if (!servers.length) {
-    list.innerHTML = '<p class="notice">No verified online servers in the current TTL window.</p>';
+    const empty = document.createElement('p');
+    empty.className = 'notice';
+    empty.textContent = 'No verified online servers in the current TTL window.';
+    list.appendChild(empty);
     return;
   }
   for (const server of servers) {
+    const model = lobbyCardModel(server);
     const card = document.createElement('article');
     card.className = 'server-card';
-    const live = server.live || {};
-    card.innerHTML = `
-      <header>
-        <strong>${server.name}</strong>
-        <span class="mode-pill ${server.mode}">${server.mode}</span>
-      </header>
-      <div class="server-meta">
-        <div>Buy-in ${server.buyInSats} sats · reward ${server.fragBountySats} sats · map ${live.map || server.map || '—'}</div>
-        <div>Players ${live.reachable ? `${live.players ?? '—'} / ${server.maxPlayers}` : 'offline'} · ping ${live.pingMs != null ? `${live.pingMs} ms` : '—'}</div>
-        <div>Key ${shortKey(server.serverPubKey)} · build ${server.buildHash}</div>
-      </div>
-    `;
+
+    const header = document.createElement('header');
+    const title = document.createElement('strong');
+    title.textContent = model.name;
+    const pill = document.createElement('span');
+    pill.className = model.mode ? `mode-pill ${model.mode}` : 'mode-pill';
+    pill.textContent = model.modeLabel;
+    header.append(title, pill);
+
+    const meta = document.createElement('div');
+    meta.className = 'server-meta';
+    appendMetaLine(meta, `Buy-in ${model.buyInSats} sats · reward ${model.fragBountySats} sats · map ${model.map}`);
+    appendMetaLine(meta, `Players ${model.players} · ping ${model.ping}`);
+    appendMetaLine(meta, `Key ${shortKey(model.serverPubKey)} · build ${model.buildHash}`);
+
     const join = document.createElement('button');
     join.type = 'button';
     join.textContent = 'Join this server';
+    join.disabled = !model.httpUrl;
     join.onclick = () => joinListedServer(server);
-    card.appendChild(join);
+    card.append(header, meta, join);
     list.appendChild(card);
   }
 }
@@ -149,6 +179,7 @@ async function refreshLobby() {
     const verified = [];
     for (const server of lobby.servers || []) {
       if (!verifyLobbyAnnouncement(server)) continue;
+      if (!isJoinableLobbyServer(server)) continue;
       const live = await fetchRemoteStatus(server.httpUrl);
       verified.push({ ...server, live });
     }
@@ -160,13 +191,17 @@ async function refreshLobby() {
 }
 
 function joinListedServer(server) {
-  const local = new URL(server.httpUrl, location.href);
-  if (local.origin !== location.origin) {
-    location.href = server.httpUrl;
+  const target = parseSafeHttpUrl(server?.httpUrl);
+  if (!target) {
+    setStatus('lobbyStatus', 'Refusing to join a server with a non-http(s) URL.', true);
+    return;
+  }
+  if (target.origin !== location.origin) {
+    location.assign(target.href);
     return;
   }
   state.selectedServer = server;
-  setStatus('buyInStatus', `Selected ${server.name}. Sign in below to join.`);
+  setStatus('buyInStatus', `Selected ${String(server.name || 'server')}. Sign in below to join.`);
   $('buyInBtn').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 

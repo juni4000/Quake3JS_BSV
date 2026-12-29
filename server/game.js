@@ -3,8 +3,9 @@ import dgram from 'node:dgram';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
-import { bindClient, clearClientBindings, recordKill, settleByClient, getSessionByHandle } from './escrow.js';
+import { clearClientBindings, recordKill, settleByClient, getActiveByClient } from './escrow.js';
 import { parseGameLogLine } from './economy.js';
+import { resolveAndBindClient } from './bind.js';
 
 let child = null;
 let logOffset = 0;
@@ -42,29 +43,57 @@ function logPath(layout) {
   return path.join(config.dataDir, 'home', layout.basegame, 'games.log');
 }
 
-export function rcon(command) {
+function decodeRconPacket(msg) {
+  let text = Buffer.isBuffer(msg) ? msg.toString('utf8') : String(msg || '');
+  if (text.startsWith('\xff\xff\xff\xff')) text = text.slice(4);
+  if (text.startsWith('print\n')) text = text.slice(6);
+  else if (text.startsWith('print')) text = text.slice(5);
+  return text;
+}
+
+export function rcon(command, { timeoutMs = 800 } = {}) {
   return new Promise((resolve, reject) => {
     const sock = dgram.createSocket('udp4');
     const payload = Buffer.concat([
       Buffer.from([0xff, 0xff, 0xff, 0xff]),
       Buffer.from(`rcon ${config.rconPassword} ${command}\n`, 'utf8'),
     ]);
-    const timer = setTimeout(() => {
-      sock.close();
-      resolve('');
-    }, 800);
-    sock.on('message', (msg) => {
+    const chunks = [];
+    let idle = null;
+    const finish = () => {
       clearTimeout(timer);
-      sock.close();
-      resolve(msg.toString('utf8'));
+      if (idle) clearTimeout(idle);
+      try { sock.close(); } catch { /* ignore */ }
+      resolve(chunks.join(''));
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    sock.on('message', (msg) => {
+      chunks.push(decodeRconPacket(msg));
+      if (idle) clearTimeout(idle);
+      idle = setTimeout(finish, 40);
     });
     sock.on('error', (err) => {
       clearTimeout(timer);
-      sock.close();
+      if (idle) clearTimeout(idle);
+      try { sock.close(); } catch { /* ignore */ }
       reject(err);
     });
     sock.send(payload, config.gameUdpPort, '127.0.0.1');
   });
+}
+
+export async function dumpUser(clientNum) {
+  return rcon(`dumpuser ${Number(clientNum)}`);
+}
+
+async function readClientUserinfo(clientNum) {
+  let last = '';
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    last = await dumpUser(clientNum);
+    if (last && /(?:^|\n)bsvticket\s+\S+|\\bsvticket\\[^\\\s]+/.test(last)) return last;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return last;
 }
 
 export async function kickClient(clientNum) {
@@ -98,13 +127,21 @@ async function handleEvent(event) {
       clearPendingKick(event.clientNum);
       return;
     }
-    const session = getSessionByHandle(event.name);
-    if (session && session.status === 'active') {
-      const bound = bindClient(event.name, event.clientNum, event.ticket);
-      if (bound) {
-        clearPendingKick(event.clientNum);
-        return;
-      }
+    const already = getActiveByClient(event.clientNum);
+    if (already && already.handle === event.name) {
+      clearPendingKick(event.clientNum);
+      return;
+    }
+    const result = await resolveAndBindClient({
+      clientNum: event.clientNum,
+      name: event.name,
+      ticket: event.ticket,
+      bot: event.bot,
+      readUserinfo: event.ticket ? null : readClientUserinfo,
+    });
+    if (result.ok) {
+      clearPendingKick(event.clientNum);
+      return;
     }
     scheduleUnboundKick(event.clientNum);
     return;

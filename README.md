@@ -37,7 +37,7 @@ Arena HTTP :8080
 4. The server issues a nonce. The player signs `q3-bsv-arena:<nonce>` with that WIF. The session payout address is taken from the verified public key.
 5. PvP clients build a buy-in transaction paying the escrow address and submit it as BEEF. Faucet and free modes skip the buy-in unless a faucet anti-spam fee is configured.
 6. The server verifies the BEEF with `Transaction.verify` and a `ChainTracker` (`WhatsOnChain` on testnet/mainnet, or the local mock tracker).
-7. The dedicated server writes `Kill:` and `ClientDisconnect:` lines. Only those lines change session balances. A client slot is bound only when the Quake userinfo name and `bsvticket` match the authenticated session.
+7. The dedicated server writes `Kill:` and `ClientDisconnect:` lines. Only those lines change session balances. Stock ioquake3 `ClientUserinfoChanged` logs a fixed configstring and does not include custom keys such as `bsvticket`, so the arena reads the connecting client's full userinfo with `rcon dumpuser` and binds the slot only when the Quake name and `bsvticket` match the authenticated session.
 8. Cash Out, disconnect, page hide, timeout, or process restart settles an active session once.
 
 ## Game modes
@@ -52,7 +52,7 @@ Set `GAME_MODE=pvp|faucet|free`. The mode is written into the on-chain lobby ann
 
 ## On-chain lobby protocol (`Q3BSV_LOBBY_V1`)
 
-On startup, config change, refresh interval, and graceful shutdown, the server broadcasts a mini-transaction:
+On startup, config change, refresh interval, and graceful shutdown, the server broadcasts a mini-transaction. A healthy server re-announces on the refresh interval even when its config is unchanged, so the listing stays inside `LOBBY_TTL_MS`. Refresh does not publish a new announcement on every timer tick.
 
 - one dust/small output to `LOBBY_REGISTRY_ADDRESS`
 - one `OP_FALSE OP_RETURN` output with prefix `Q3BSV_LOBBY_V1` and compact JSON
@@ -61,7 +61,7 @@ Signed fields:
 
 `name`, `wsUrl`, `httpUrl`, `mode` (`pvp` \| `faucet` \| `free`), `map`, `buyInSats`, `fragBountySats`, `maxPlayers`, `serverPubKey`, `buildHash`, `status` (`online` \| `offline`), `timestamp`, `signature`
 
-The signature is produced by the server identity key over the canonical JSON of every field except `signature`. Readers reject unsigned, spoofed, expired, or future-dated announcements, keep the latest valid record per `serverPubKey`, and drop `offline` listings.
+The signature is produced by the server identity key over the canonical JSON of every field except `signature`. Readers reject unsigned, spoofed, expired, or future-dated announcements, keep the latest valid record per `serverPubKey`, and drop `offline` listings. `httpUrl` must be `http` or `https`, and `wsUrl` must be `ws` or `wss`. The browser renders announcement and remote `/status` fields as text and will only navigate to an `http`/`https` lobby URL.
 
 Live mode broadcasts through ARC when `ARC_URL` is set, otherwise WhatsOnChain, and reads recent registry history from WhatsOnChain. Local SPV mode mines the same transaction format onto the in-process chain and reads it back with the same parser and verifier, so the server browser works without spending real satoshis.
 
@@ -84,8 +84,8 @@ Findings from the client ↔ WebSocket gateway ↔ `ioq3ded` lifecycle, and the 
 | --- | --- | --- |
 | Challenge consume was check-then-update | Two concurrent requests could reuse one nonce | Consume is a single SQLite transaction with `used = 0` |
 | Expired challenges stayed in the table and `/api/auth` burned the nonce needed for buy-in | Replay windows and broken login | TTL is enforced, old rows are deleted, `/api/auth` now returns a single-use `authToken` |
-| Session handles were short and unbound to the WIF identity | Another client could join with a stolen/guessed handle and inherit the paid slot | Handles are 64-bit random, join returns a `connectToken`, and `ClientUserinfoChanged` must present matching `bsvticket` |
-| Unauthenticated humans could occupy arena slots | Griefing and slot theft | Non-bot clients that fail ticket bind are kicked after `BIND_GRACE_MS` |
+| Session handles were short and unbound to the WIF identity | Another client could join with a stolen/guessed handle and inherit the paid slot | Handles are 64-bit random, join returns a `connectToken`, and the slot binds only when `rcon dumpuser` shows the matching name and `bsvticket` |
+| Unauthenticated humans could occupy arena slots | Griefing and slot theft | Non-bot clients that fail ticket bind, including clients whose `dumpuser` userinfo has no matching `bsvticket`, are kicked after `BIND_GRACE_MS` |
 | No server identity on connect | A fake host could impersonate a listed server | `/api/handshake` signs `serverPubKey`, `buildHash`, and `mode`; the client checks that against the lobby record |
 | Buy-in accepted any payment `>= BUY_IN_SATS` | Over/under payment and script confusion | Escrow locking script must match and the paid amount must equal the expected buy-in or anti-spam fee |
 | Duplicate buy-in detection was racy | The same BEEF could open two sessions | Unique `buyin_txid` plus a transactional insert |
@@ -126,7 +126,7 @@ The WebSocket gateway remains a datagram pipe. Economic authority stays on the H
 | `LOBBY_TTL_MS` | `900000` | Drop announcements older than this |
 | `LOBBY_DUST_SATS` | `1` | Registry output amount |
 | `LOBBY_ANNOUNCE` | `true` | Set `0` to skip online announcements |
-| `LOBBY_REFRESH_MS` | `300000` | Re-announce / config-change check interval |
+| `LOBBY_REFRESH_MS` | `300000` | Re-announce interval. A live server republishes before `LOBBY_TTL_MS` even if config is unchanged |
 | `ARC_URL` | empty | Optional ARC endpoint for live broadcast |
 | `ARC_API_KEY` | empty | Optional ARC key |
 | `GAME_UDP_PORT` | `27960` | Dedicated server UDP port |
@@ -184,8 +184,9 @@ The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulka
 - WIF challenge authentication, expiry, and replay rejection
 - BEEF SPV verification, exact escrow amount, duplicate txid rejection, and a tampered package
 - signed handshake `buildHash` / `mode` checks
-- ticket-bound client slots and idempotent disconnect settlement
-- `Q3BSV_LOBBY_V1` OP_RETURN creation, parsing, signature verification, spoof rejection, TTL/offline dedupe
+- ticket-bound client slots from realistic ioq3 `ClientUserinfoChanged` plus `dumpuser` output, including rejection of a stolen name or ticket
+- `Q3BSV_LOBBY_V1` OP_RETURN creation, parsing, signature verification, spoof rejection, TTL/offline dedupe, http/ws URL scheme checks, and re-announce before listing expiry
+- inert lobby/status rendering and rejection of `javascript:` navigation targets
 - frag bounty math, zero clamp, and suicide/world kills
 - faucet diminishing rewards, session caps, bot-frag default, and payout limits
 - free-play join with zero payout
