@@ -117,7 +117,8 @@ test('disconnect settlement is idempotent and bind requires the session ticket',
     beefHex: await buyInBeef(player, address),
   });
   assert.equal(escrow.bindClient(session.handle, 4, 'stolen'), null);
-  const bound = escrow.bindClient(session.handle, 4, session.connectToken);
+  const bound = escrow.bindClient(session.handle, 4, session.bindTicket);
+  assert.equal(escrow.bindClient(session.handle, 4, session.connectToken), null);
   assert.equal(bound.clientNum, 4);
 
   const first = await escrow.settleByClient(4, 'disconnect');

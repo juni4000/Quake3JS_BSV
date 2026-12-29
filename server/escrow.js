@@ -36,7 +36,10 @@ export function publicSession(row, { includeSecrets = false } = {}) {
     mode: row.game_mode || config.gameMode,
     events: listEvents(row.id),
   };
-  if (includeSecrets) session.connectToken = row.connect_token;
+  if (includeSecrets) {
+    session.connectToken = row.connect_token;
+    session.bindTicket = row.bind_token;
+  }
   return session;
 }
 
@@ -68,14 +71,19 @@ function newConnectToken() {
   return crypto.randomBytes(16).toString('hex');
 }
 
+function newBindToken() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
 function insertSession({ address, pubkey, balance, buyinTxid, mode }) {
   const id = crypto.randomBytes(12).toString('hex');
   const handle = newHandle();
   const connectToken = newConnectToken();
+  const bindToken = newBindToken();
   getDb().prepare(`
-    INSERT INTO sessions(id, address, pubkey, handle, status, balance, kills, deaths, buyin_txid, created_at, game_mode, connect_token)
-    VALUES(?, ?, ?, ?, 'active', ?, 0, 0, ?, ?, ?, ?)
-  `).run(id, address, pubkey, handle, balance, buyinTxid, now(), mode, connectToken);
+    INSERT INTO sessions(id, address, pubkey, handle, status, balance, kills, deaths, buyin_txid, created_at, game_mode, connect_token, bind_token)
+    VALUES(?, ?, ?, ?, 'active', ?, 0, 0, ?, ?, ?, ?, ?)
+  `).run(id, address, pubkey, handle, balance, buyinTxid, now(), mode, connectToken, bindToken);
   return sessionRow(id);
 }
 
@@ -159,7 +167,7 @@ export function clearClientBindings() {
 export function bindClient(handle, clientNum, ticket) {
   const row = sessionRowByHandle(handle);
   if (!row || row.status !== 'active') return null;
-  if (!ticket || ticket !== row.connect_token) return null;
+  if (!ticket || !row.bind_token || ticket !== row.bind_token) return null;
   getDb().prepare(`UPDATE sessions SET client_num = NULL WHERE client_num = ? AND status = 'active' AND id != ?`).run(clientNum, row.id);
   getDb().prepare('UPDATE sessions SET client_num = ? WHERE id = ?').run(clientNum, row.id);
   if (row.client_num !== clientNum) addEvent(row.id, `Joined arena as client ${clientNum}`);
@@ -362,7 +370,7 @@ export async function settleSession(sessionId, reason = 'exit') {
     }
     db.prepare(`
       UPDATE sessions
-      SET status = 'settled', payout_txid = ?, payout_beef = ?, settled_at = ?, client_num = NULL, connect_token = NULL
+      SET status = 'settled', payout_txid = ?, payout_beef = ?, settled_at = ?, client_num = NULL, connect_token = NULL, bind_token = NULL
       WHERE id = ?
     `).run(payoutTxid, payoutBeef, now(), sessionId);
     db.prepare('INSERT INTO ledger(session_id, kind, amount, note, created_at) VALUES(?, ?, ?, ?, ?)').run(

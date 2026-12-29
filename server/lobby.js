@@ -22,7 +22,12 @@ import {
 } from './lobby-protocol.js';
 
 let lastFingerprint = '';
+let lastAnnouncedAt = 0;
 let refreshTimer = null;
+
+export function lobbyRefreshIntervalMs() {
+  return Math.max(15_000, Math.min(config.lobbyRefreshMs, Math.floor(config.lobbyTtlMs / 2)));
+}
 
 export function getLobbyRegistryAddress() {
   if (config.lobbyRegistryAddress) return config.lobbyRegistryAddress;
@@ -145,7 +150,10 @@ export async function announceLobby(status = 'online') {
   const tx = await buildLobbyTransaction(announcement);
   const accepted = await acceptIncomingTx(tx);
   persistLobbyTx(tx, announcement);
-  lastFingerprint = status === 'online' ? configFingerprint() : lastFingerprint;
+  if (status === 'online') {
+    lastFingerprint = configFingerprint();
+    lastAnnouncedAt = Date.now();
+  }
   return {
     txid: accepted.txid || tx.id('hex'),
     announcement,
@@ -230,9 +238,10 @@ export function verifyStoredAnnouncement(announcement) {
   return verifyLobbyAnnouncement(announcement);
 }
 
-export async function refreshLobbyIfNeeded() {
+export async function refreshLobbyIfNeeded(now = Date.now()) {
   const fingerprint = configFingerprint();
-  if (fingerprint === lastFingerprint) return null;
+  const due = !lastAnnouncedAt || (now - lastAnnouncedAt >= lobbyRefreshIntervalMs());
+  if (fingerprint === lastFingerprint && !due) return null;
   return announceLobby('online');
 }
 
@@ -240,7 +249,7 @@ export function startLobbyAnnouncer() {
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {
     refreshLobbyIfNeeded().catch((err) => console.error('lobby refresh failed', err));
-  }, Math.max(15_000, Math.min(config.lobbyRefreshMs, config.lobbyTtlMs / 2)));
+  }, lobbyRefreshIntervalMs());
   return refreshTimer;
 }
 

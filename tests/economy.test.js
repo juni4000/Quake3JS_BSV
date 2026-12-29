@@ -40,3 +40,35 @@ test('parses authoritative dedicated-server log lines', () => {
   assert.equal(bound.ticket, 'tok123');
   assert.equal(bound.bot, true);
 });
+
+test('stock ioq3 ClientUserinfoChanged lines omit custom userinfo keys', async () => {
+  const { parseDumpUser } = await import('../server/economy.js');
+  const realistic = '     0:04 ClientUserinfoChanged: 0 n\\P0123456789abcdef\\t\\0\\model\\sarge\\hmodel\\sarge\\g_redteam\\\\g_blueteam\\\\c1\\4\\c2\\5\\hc\\100\\w\\0\\l\\0\\tt\\0\\tl\\0';
+  const parsed = parseGameLogLine(realistic);
+  assert.equal(parsed.type, 'userinfo');
+  assert.equal(parsed.clientNum, 0);
+  assert.equal(parsed.name, 'P0123456789abcdef');
+  assert.equal(parsed.ticket, '');
+  assert.equal(parsed.bot, false);
+
+  const dumped = parseDumpUser(`print
+userinfo
+--------
+ip                  127.0.0.1
+name                P0123456789abcdef
+bsvticket           aabbccddeeff00112233445566778899
+model               sarge
+rate                25000
+`);
+  assert.equal(dumped.name, 'P0123456789abcdef');
+  assert.equal(dumped.ticket, 'aabbccddeeff00112233445566778899');
+  assert.equal(dumped.bot, undefined);
+
+  const spoofed = parseDumpUser(`userinfo
+--------
+name                P0123456789abcdef
+skill               3
+`);
+  assert.equal(spoofed.bot, undefined);
+  assert.equal(spoofed.fields.skill, '3');
+});

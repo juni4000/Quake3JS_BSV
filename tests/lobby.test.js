@@ -98,3 +98,51 @@ test('local SPV lobby announce writes a registry tx that the browser listing can
   const after = await lobby.listLobbyServers();
   assert.equal(after.servers.length, 0);
 });
+
+test('javascript and other non-http lobby URLs are rejected even when self-signed', () => {
+  getDb();
+  const attacker = PrivateKey.fromRandom();
+  const fields = sampleFields({
+    serverPubKey: attacker.toPublicKey().toString(),
+    httpUrl: 'javascript:alert(1)',
+    wsUrl: 'ws://127.0.0.1:27960',
+  });
+  const signature = attacker.sign(protocol.canonicalLobbyPayload(fields), 'utf8').toDER('hex');
+  assert.throws(() => protocol.verifyLobbyAnnouncement({ ...fields, signature }), /httpUrl/);
+  assert.throws(
+    () => protocol.signLobbyAnnouncement(getServerIdentityKey(), sampleFields({ httpUrl: 'javascript:alert(document.domain)' })),
+    /httpUrl/,
+  );
+  assert.throws(
+    () => protocol.validateLobbyFields(sampleFields({ wsUrl: 'javascript:alert(1)' })),
+    /wsUrl/,
+  );
+  assert.equal(protocol.isSafeHttpUrl('https://arena.example:8080'), true);
+  assert.equal(protocol.isSafeWsUrl('wss://arena.example:27960'), true);
+  assert.equal(protocol.isSafeHttpUrl('ftp://arena.example'), false);
+});
+
+test('a live lobby listing is re-announced before TTL even without config changes', async () => {
+  getDb();
+  await chain.initChain();
+  const first = await lobby.announceLobby('online');
+  assert.ok(first.txid);
+
+  const skipped = await lobby.refreshLobbyIfNeeded();
+  assert.equal(skipped, null);
+
+  const refreshEvery = lobby.lobbyRefreshIntervalMs();
+  assert.ok(refreshEvery < 15 * 60 * 1000);
+  const renewed = await lobby.refreshLobbyIfNeeded(Date.now() + refreshEvery);
+  assert.ok(renewed?.txid);
+  assert.notEqual(renewed.txid, first.txid);
+
+  const listed = await lobby.listLobbyServers();
+  assert.equal(listed.servers.length, 1);
+  assert.equal(listed.servers[0].serverPubKey, serverPubKey());
+
+  const again = await lobby.refreshLobbyIfNeeded();
+  assert.equal(again, null);
+
+  await lobby.announceLobby('offline');
+});

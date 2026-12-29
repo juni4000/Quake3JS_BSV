@@ -4,6 +4,30 @@ export const LOBBY_PREFIX = 'Q3BSV_LOBBY_V1';
 
 const MODES = new Set(['pvp', 'faucet', 'free']);
 const STATUSES = new Set(['online', 'offline']);
+const HTTP_PROTOCOLS = new Set(['http:', 'https:']);
+const WS_PROTOCOLS = new Set(['ws:', 'wss:']);
+
+function parseAbsoluteUrl(value) {
+  try {
+    return new URL(String(value || ''));
+  } catch {
+    return null;
+  }
+}
+
+export function isSafeHttpUrl(value) {
+  const url = parseAbsoluteUrl(value);
+  if (!url || !HTTP_PROTOCOLS.has(url.protocol) || !url.hostname) return false;
+  if (url.username || url.password) return false;
+  return true;
+}
+
+export function isSafeWsUrl(value) {
+  const url = parseAbsoluteUrl(value);
+  if (!url || !WS_PROTOCOLS.has(url.protocol) || !url.hostname) return false;
+  if (url.username || url.password) return false;
+  return true;
+}
 
 export function canonicalLobbyFields(input) {
   return {
@@ -31,6 +55,8 @@ export function validateLobbyFields(fields) {
   if (!payload.name) throw new Error('Lobby name is required');
   if (!payload.wsUrl) throw new Error('Lobby wsUrl is required');
   if (!payload.httpUrl) throw new Error('Lobby httpUrl is required');
+  if (!isSafeHttpUrl(payload.httpUrl)) throw new Error('Lobby httpUrl must be an http or https URL');
+  if (!isSafeWsUrl(payload.wsUrl)) throw new Error('Lobby wsUrl must be a ws or wss URL');
   if (!MODES.has(payload.mode)) throw new Error('Lobby mode must be pvp, faucet, or free');
   if (!STATUSES.has(payload.status)) throw new Error('Lobby status must be online or offline');
   if (!Number.isInteger(payload.buyInSats) || payload.buyInSats < 0) throw new Error('buyInSats must be an integer >= 0');

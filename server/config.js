@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,6 +25,7 @@ function strEnv(name, fallback = '') {
 }
 
 const GAME_MODES = new Set(['pvp', 'faucet', 'free']);
+let generatedRconPassword = '';
 
 function gameMode() {
   const mode = strEnv('GAME_MODE', 'pvp').toLowerCase();
@@ -36,6 +38,7 @@ export const config = {
   get httpPort() { return intEnv('PORT', 8080); },
   get gameUdpPort() { return intEnv('GAME_UDP_PORT', 27960); },
   get gameWsPort() { return intEnv('GAME_WS_PORT', 27960); },
+  get gameBindAddress() { return strEnv('GAME_BIND_ADDRESS', '127.0.0.1'); },
   get networkMode() { return strEnv('NETWORK_MODE', 'local').toLowerCase(); },
   get gameMode() { return gameMode(); },
   get serverName() { return strEnv('SERVER_NAME', 'BSV Arena'); },
@@ -50,7 +53,12 @@ export const config = {
   get buildHash() { return strEnv('BUILD_HASH', ''); },
   get arcUrl() { return strEnv('ARC_URL', ''); },
   get arcApiKey() { return strEnv('ARC_API_KEY', ''); },
-  get rconPassword() { return strEnv('RCON_PASSWORD', 'arena-rcon'); },
+  get rconPassword() {
+    const configured = strEnv('RCON_PASSWORD', '');
+    if (configured) return configured;
+    if (!generatedRconPassword) generatedRconPassword = crypto.randomBytes(18).toString('hex');
+    return generatedRconPassword;
+  },
   get dataDir() { return strEnv('DATA_DIR', path.join(root, 'data')); },
   get engineDir() { return strEnv('ENGINE_DIR', path.join(root, 'engine')); },
   get dbPath() { return strEnv('DB_PATH', path.join(root, 'data', 'arena.sqlite')); },

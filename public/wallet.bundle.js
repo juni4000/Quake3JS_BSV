@@ -18605,7 +18605,23 @@ function canonicalLobbyPayload(input) {
     timestamp: Number(input.timestamp)
   });
 }
+function parseAbsoluteUrl(value) {
+  try {
+    return new URL(String(value || ""));
+  } catch {
+    return null;
+  }
+}
+function isSafeHttpUrl(value) {
+  const url = parseAbsoluteUrl(value);
+  return Boolean(url && (url.protocol === "http:" || url.protocol === "https:") && url.hostname && !url.username && !url.password);
+}
+function isSafeWsUrl(value) {
+  const url = parseAbsoluteUrl(value);
+  return Boolean(url && (url.protocol === "ws:" || url.protocol === "wss:") && url.hostname && !url.username && !url.password);
+}
 function verifyLobbyAnnouncement(announcement) {
+  if (!isSafeHttpUrl(announcement?.httpUrl) || !isSafeWsUrl(announcement?.wsUrl)) return false;
   const key = PublicKey.fromString(announcement.serverPubKey);
   const sig = Signature.fromDER(String(announcement.signature), "hex");
   return key.verify(canonicalLobbyPayload(announcement), sig, "utf8");

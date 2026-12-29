@@ -275,26 +275,83 @@ export async function acceptIncomingTx(tx) {
   return broadcastTx(tx);
 }
 
+const BEEF_ANCESTRY_MAX_DEPTH = 6;
+const BEEF_ANCESTRY_MAX_NODES = 24;
+
+function txidOf(tx) {
+  if (!tx) return '';
+  if (typeof tx.id === 'function') return tx.id('hex');
+  return String(tx.txid || '');
+}
+
+function walkProvenAncestry(tx, { depth, path, nodes, proven }) {
+  if (!tx) throw new Error('BEEF missing ancestor transaction');
+  if (depth > BEEF_ANCESTRY_MAX_DEPTH) {
+    throw new Error('BEEF ancestry walk exceeded depth limit');
+  }
+  const txid = txidOf(tx);
+  if (!txid) throw new Error('BEEF ancestor is missing a txid');
+  if (path.has(txid)) throw new Error(`BEEF ancestry cycle at ${txid}`);
+  if (proven.has(txid)) return true;
+  nodes.count += 1;
+  if (nodes.count > BEEF_ANCESTRY_MAX_NODES) {
+    throw new Error('BEEF ancestry walk exceeded node limit');
+  }
+
+  path.add(txid);
+  try {
+    if (tx.merklePath) {
+      proven.add(txid);
+      return true;
+    }
+    if (!tx.inputs?.length) {
+      throw new Error('BEEF missing merkle proof ancestry');
+    }
+    for (const input of tx.inputs) {
+      const parentId = input.sourceTXID || txidOf(input.sourceTransaction);
+      if (!parentId || parentId === '00'.repeat(32)) {
+        throw new Error('BEEF payment cannot spend a coinbase-style input');
+      }
+      if (!input.sourceTransaction) {
+        throw new Error(`BEEF missing parent transaction ${parentId}`);
+      }
+      if (txidOf(input.sourceTransaction) !== parentId) {
+        throw new Error('BEEF parent txid mismatch');
+      }
+      const parentOut = input.sourceTransaction.outputs?.[input.sourceOutputIndex];
+      if (!parentOut) throw new Error('BEEF parent output missing');
+      if (!walkProvenAncestry(input.sourceTransaction, { depth: depth + 1, path, nodes, proven })) {
+        throw new Error('BEEF missing merkle proof ancestry');
+      }
+    }
+    proven.add(txid);
+    return true;
+  } finally {
+    path.delete(txid);
+  }
+}
+
 export function assertBeefAncestry(tx) {
   if (!tx?.inputs?.length) throw new Error('BEEF transaction has no inputs');
-  let sawMerkleProof = Boolean(tx.merklePath);
+  const path = new Set();
+  const proven = new Set();
+  const nodes = { count: 0 };
   for (const input of tx.inputs) {
-    const parentId = input.sourceTXID || input.sourceTransaction?.id('hex');
+    const parentId = input.sourceTXID || txidOf(input.sourceTransaction);
     if (!parentId || parentId === '00'.repeat(32)) {
       throw new Error('BEEF payment cannot spend a coinbase-style input');
     }
     if (!input.sourceTransaction) {
       throw new Error(`BEEF missing parent transaction ${parentId}`);
     }
-    if (input.sourceTransaction.id('hex') !== parentId) {
+    if (txidOf(input.sourceTransaction) !== parentId) {
       throw new Error('BEEF parent txid mismatch');
     }
     const parentOut = input.sourceTransaction.outputs?.[input.sourceOutputIndex];
     if (!parentOut) throw new Error('BEEF parent output missing');
-    if (input.sourceTransaction.merklePath) sawMerkleProof = true;
-  }
-  if (!sawMerkleProof) {
-    throw new Error('BEEF missing merkle proof ancestry');
+    if (!walkProvenAncestry(input.sourceTransaction, { depth: 1, path, nodes, proven })) {
+      throw new Error('BEEF missing merkle proof ancestry');
+    }
   }
 }
 
@@ -438,26 +495,84 @@ async function fetchLiveUtxos(address) {
   }));
 }
 
-async function fetchLiveParent(txid) {
-  const net = config.networkMode === 'main' ? 'main' : 'test';
-  const hexRes = await fetch(`https://api.whatsonchain.com/v1/bsv/${net}/tx/hash/${txid}/hex`);
-  if (!hexRes.ok) throw new Error(`Failed to fetch parent tx ${txid}`);
-  const hex = (await hexRes.text()).trim();
-  const tx = Transaction.fromHex(hex);
-  // Parent may be unconfirmed; SPV of a payout still needs proven ancestry when available.
-  try {
-    const proofRes = await fetch(`https://api.whatsonchain.com/v1/bsv/${net}/tx/${txid}/proof`);
-    if (proofRes.ok) {
-      const proof = await proofRes.json();
-      // Best-effort: if the API returns a BUMP hex, attach it.
-      if (typeof proof === 'string' && /^[0-9a-f]+$/i.test(proof)) {
-        tx.merklePath = MerklePath.fromHex(proof);
-      }
+const LIVE_ANCESTRY_MAX_DEPTH = 6;
+const LIVE_ANCESTRY_MAX_NODES = 24;
+
+function liveNetwork() {
+  return config.networkMode === 'main' ? 'main' : 'test';
+}
+
+async function fetchWhatsOnChain(url, { asText = false } = {}) {
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const res = await fetch(url);
+    lastStatus = res.status;
+    if (res.status === 429) {
+      await new Promise((resolve) => setTimeout(resolve, 750 * (2 ** attempt)));
+      continue;
     }
-  } catch {
-    // Leave parent without a path; caller still broadcasts the payout.
+    if (!res.ok) return { ok: false, status: res.status, body: asText ? await res.text() : null };
+    return { ok: true, status: res.status, body: asText ? (await res.text()).trim() : await res.json() };
   }
-  return tx;
+  return { ok: false, status: lastStatus || 429, body: null };
+}
+
+export async function fetchLiveMerklePath(txid) {
+  const net = liveNetwork();
+  const bump = await fetchWhatsOnChain(
+    `https://api.whatsonchain.com/v1/bsv/${net}/tx/${txid}/proof/bump`,
+    { asText: true },
+  );
+  if (bump.ok && typeof bump.body === 'string' && /^[0-9a-f]+$/i.test(bump.body)) {
+    return MerklePath.fromHex(bump.body);
+  }
+  return null;
+}
+
+async function fetchLiveParent(txid, ctx = { depth: 0, path: new Set(), cache: new Map(), nodes: { count: 0 } }) {
+  if (ctx.cache.has(txid)) return ctx.cache.get(txid);
+  if (ctx.depth > LIVE_ANCESTRY_MAX_DEPTH) {
+    throw new Error('Live BEEF ancestry walk exceeded depth limit');
+  }
+  if (ctx.path.has(txid)) throw new Error(`Live BEEF ancestry cycle at ${txid}`);
+  if (ctx.nodes.count >= LIVE_ANCESTRY_MAX_NODES) {
+    throw new Error('Live BEEF ancestry walk exceeded node limit');
+  }
+  ctx.path.add(txid);
+  ctx.nodes.count += 1;
+
+  try {
+    const net = liveNetwork();
+    const hexRes = await fetchWhatsOnChain(
+      `https://api.whatsonchain.com/v1/bsv/${net}/tx/${txid}/hex`,
+      { asText: true },
+    );
+    if (!hexRes.ok || !hexRes.body) throw new Error(`Failed to fetch parent tx ${txid}`);
+    const tx = Transaction.fromHex(hexRes.body);
+    const merklePath = await fetchLiveMerklePath(txid);
+    if (merklePath) {
+      tx.merklePath = merklePath;
+      ctx.cache.set(txid, tx);
+      return tx;
+    }
+
+    for (const input of tx.inputs) {
+      const parentId = input.sourceTXID || input.sourceTransaction?.id('hex');
+      if (!parentId || parentId === '00'.repeat(32)) {
+        throw new Error(`Unconfirmed parent ${txid} has no spendable ancestry`);
+      }
+      input.sourceTransaction = await fetchLiveParent(parentId, {
+        depth: ctx.depth + 1,
+        path: ctx.path,
+        cache: ctx.cache,
+        nodes: ctx.nodes,
+      });
+    }
+    ctx.cache.set(txid, tx);
+    return tx;
+  } finally {
+    ctx.path.delete(txid);
+  }
 }
 
 export async function liveAddressUtxos(address) {
