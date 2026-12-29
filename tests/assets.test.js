@@ -8,9 +8,13 @@ import { resolveEngineAsset, resolveGameAsset } from '../server/assets.js';
 function tempTree() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bsv-assets-'));
   fs.mkdirSync(path.join(root, 'baseq3', 'vm'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'baseoa', 'vm'), { recursive: true });
   fs.mkdirSync(path.join(root, 'home', 'baseq3'), { recursive: true });
   fs.writeFileSync(path.join(root, 'baseq3', 'pak0.pk3'), 'pak');
+  fs.writeFileSync(path.join(root, 'baseoa', 'pak0.pk3'), 'pak');
+  fs.writeFileSync(path.join(root, 'baseoa', 'zzz-clawspan.pk3'), 'pak');
   fs.writeFileSync(path.join(root, 'baseq3', 'vm', 'cgame.qvm'), 'qvm');
+  fs.writeFileSync(path.join(root, 'baseoa', 'vm', 'cgame.qvm'), 'qvm');
   fs.writeFileSync(path.join(root, 'arena.sqlite'), 'secret-db');
   fs.writeFileSync(path.join(root, 'arena.sqlite-wal'), 'secret-wal');
   fs.writeFileSync(path.join(root, 'arena.sqlite-shm'), 'secret-shm');
@@ -22,7 +26,9 @@ function tempTree() {
 test('game asset allowlist serves pk3 and qvm files only', () => {
   const root = tempTree();
   assert.equal(path.basename(resolveGameAsset(root, '/baseq3/pak0.pk3')), 'pak0.pk3');
+  assert.equal(path.basename(resolveGameAsset(root, '/baseoa/zzz-clawspan.pk3')), 'zzz-clawspan.pk3');
   assert.equal(path.basename(resolveGameAsset(root, '/baseq3/vm/cgame.qvm')), 'cgame.qvm');
+  assert.equal(path.basename(resolveGameAsset(root, '/baseoa/vm/cgame.qvm')), 'cgame.qvm');
   assert.equal(resolveGameAsset(root, '/arena.sqlite'), null);
   assert.equal(resolveGameAsset(root, '/arena.sqlite-wal'), null);
   assert.equal(resolveGameAsset(root, '/arena.sqlite-shm'), null);

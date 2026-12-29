@@ -28,9 +28,11 @@ if [[ ! -f "$WASM_BUILD/Release/ioquake3.wasm" ]]; then
       exit 1
     fi
   fi
-  # Demo + patch paks fit in the default heap; keep extra room for the filesystem.
+  # OpenArena paks plus the Clawspan pk3 need a larger browser heap than the demo set.
   if grep -q 'TOTAL_MEMORY=256MB' "$SRC/cmake/platforms/emscripten.cmake"; then
-    sed -i 's/-sTOTAL_MEMORY=256MB/-sTOTAL_MEMORY=768MB/' "$SRC/cmake/platforms/emscripten.cmake"
+    sed -i 's/-sTOTAL_MEMORY=256MB/-sTOTAL_MEMORY=1536MB/' "$SRC/cmake/platforms/emscripten.cmake"
+  elif grep -q 'TOTAL_MEMORY=768MB' "$SRC/cmake/platforms/emscripten.cmake"; then
+    sed -i 's/-sTOTAL_MEMORY=768MB/-sTOTAL_MEMORY=1536MB/' "$SRC/cmake/platforms/emscripten.cmake"
   fi
   emcmake cmake -S "$SRC" -B "$WASM_BUILD" -DCMAKE_BUILD_TYPE=Release
   cmake --build "$WASM_BUILD" --parallel

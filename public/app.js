@@ -445,7 +445,7 @@ async function launchGame(session, connect) {
     setStatus('gameStatus', 'Game assets are not installed. Run npm run setup.', true);
     return;
   }
-  setStatus('gameStatus', 'Loading Quake III assets…');
+  setStatus('gameStatus', 'Loading arena assets…');
   const engine = await import('/engine/ioquake3.js');
   const ioquake3 = engine.default;
   const host = connect.host || location.hostname;
