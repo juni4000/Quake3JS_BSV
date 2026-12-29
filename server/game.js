@@ -90,7 +90,7 @@ async function readClientUserinfo(clientNum) {
   let last = '';
   for (let attempt = 0; attempt < 6; attempt += 1) {
     last = await dumpUser(clientNum);
-    if (last && /(?:^|\n)bsvticket\s+\S+|\\bsvticket\\[^\\\s]+/.test(last)) return last;
+    if (last && (/(?:^|\n)bsvticket\s+\S+|\\bsvticket\\[^\\\s]+/.test(last) || /(?:^|\n)skill\s+\S+|\\skill\\/.test(last))) return last;
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   return last;
@@ -139,7 +139,7 @@ async function handleEvent(event) {
       bot: event.bot,
       readUserinfo: event.ticket ? null : readClientUserinfo,
     });
-    if (result.ok) {
+    if (result.ok || result.reason === 'bot') {
       clearPendingKick(event.clientNum);
       return;
     }
