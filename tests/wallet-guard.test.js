@@ -13,6 +13,7 @@ import {
   needsReplaceConfirmation,
   planWalletWrite,
   replaceConfirmationCopy,
+  restoreStoredWallet,
 } from '../public/wallet-guard.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -124,6 +125,63 @@ test('backup uses the stored WIF locally and warns that it must stay secret', ()
   assert.match(backupSecretWarning(), /Keep it secret/);
   assert.match(generatedBackupNudge(), /Back it up now/);
   assert.match(replaceConfirmationCopy({ action: 'import' }), /lose access to funds and payouts/);
+});
+
+test('a balance failure after a valid stored WIF keeps the wallet usable', async () => {
+  const stored = sampleWif();
+  const restored = await restoreStoredWallet({
+    storedWif: stored,
+    parseWallet,
+    loadBalance: async () => {
+      throw new Error('Request failed (503)');
+    },
+  });
+  assert.equal(restored.wallet.address, parseWallet(stored).address);
+  assert.equal(restored.storedWalletFailed, false);
+  assert.equal(restored.loadError, null);
+  assert.equal(restored.balanceError.message, 'Request failed (503)');
+});
+
+test('an invalid or unreadable stored WIF still marks the wallet as failed to load', async () => {
+  const restored = await restoreStoredWallet({
+    storedWif: 'not-a-valid-wif',
+    parseWallet,
+    loadBalance: async () => {
+      throw new Error('balance should not run for a broken key');
+    },
+  });
+  assert.equal(restored.wallet, null);
+  assert.equal(restored.storedWalletFailed, true);
+  assert.ok(restored.loadError);
+  assert.equal(restored.balanceError, null);
+
+  const wrongNetwork = await restoreStoredWallet({
+    storedWif: sampleWif(),
+    parseWallet: () => {
+      throw new Error('WIF is for the wrong network');
+    },
+    loadBalance: async () => {
+      throw new Error('balance should not run for a wrong-network key');
+    },
+  });
+  assert.equal(wrongNetwork.wallet, null);
+  assert.equal(wrongNetwork.storedWalletFailed, true);
+  assert.equal(wrongNetwork.loadError.message, 'WIF is for the wrong network');
+});
+
+test('the wallet UI keeps a parsed stored wallet after a balance error and still retries refresh', () => {
+  const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+  assert.match(app, /restoreStoredWallet/);
+  assert.match(app, /restoreWalletFromStorage/);
+  assert.match(app, /balanceError/);
+  assert.match(app, /storedWalletFailed = restored\.storedWalletFailed/);
+  assert.equal(app.includes('state.wallet = null;\n      state.storedWalletFailed = true;'), false);
+  const generateCatch = app.slice(app.indexOf("$('generateBtn').onclick"), app.indexOf("$('importBtn').onclick"));
+  const importCatch = app.slice(app.indexOf("$('importBtn').onclick"), app.indexOf("$('backupBtn').onclick"));
+  assert.equal(generateCatch.includes('storedWalletFailed = true'), false);
+  assert.equal(importCatch.includes('storedWalletFailed = true'), false);
+  assert.equal(generateCatch.includes('state.wallet = null'), false);
+  assert.equal(importCatch.includes('state.wallet = null'), false);
 });
 
 test('the wallet UI confirms replacement, offers backup, and never sends the WIF off-device', () => {

@@ -23,6 +23,7 @@ import {
   needsReplaceConfirmation,
   planWalletWrite,
   replaceConfirmationCopy,
+  restoreStoredWallet,
 } from './wallet-guard.js';
 
 const state = {
@@ -185,8 +186,25 @@ async function authorizeWalletWrite({ action, incomingWif }) {
   });
 }
 
+function restoreWalletFromStorage() {
+  if (state.wallet) return true;
+  const stored = loadStoredWif();
+  if (!stored) return false;
+  try {
+    state.wallet = parseWalletKey(stored);
+    state.storedWalletFailed = false;
+    showWallet();
+    return true;
+  } catch (err) {
+    state.wallet = null;
+    state.storedWalletFailed = true;
+    showWallet();
+    throw err;
+  }
+}
+
 async function refreshBalance() {
-  if (!state.wallet) return;
+  if (!restoreWalletFromStorage()) return;
   const info = await api(`/api/wallet/${state.wallet.address}`);
   $('walletBalOut').textContent = `${info.balance} sats`;
 }
@@ -365,17 +383,21 @@ async function boot() {
 
   const stored = loadStoredWif();
   if (stored) {
-    try {
-      state.wallet = walletFromWif(stored, state.health.networkMode);
-      state.storedWalletFailed = false;
-      showWallet();
-      await refreshBalance();
-    } catch (err) {
-      state.wallet = null;
-      state.storedWalletFailed = true;
-      showWallet();
-      setStatus('walletStatus', err.message, true);
-    }
+    const restored = await restoreStoredWallet({
+      storedWif: stored,
+      parseWallet: parseWalletKey,
+      loadBalance: async (wallet) => {
+        state.wallet = wallet;
+        state.storedWalletFailed = false;
+        showWallet();
+        await refreshBalance();
+      },
+    });
+    state.wallet = restored.wallet;
+    state.storedWalletFailed = restored.storedWalletFailed;
+    showWallet();
+    const err = restored.loadError || restored.balanceError;
+    if (err) setStatus('walletStatus', err.message, true);
   } else {
     syncBackupControls();
   }
@@ -457,7 +479,11 @@ $('hideBackupBtn').onclick = () => {
   hideBackupPanel();
 };
 
-$('refreshBtn').onclick = () => refreshBalance().catch((err) => setStatus('walletStatus', err.message, true));
+$('refreshBtn').onclick = () => refreshBalance()
+  .then(() => {
+    if (state.wallet) setStatus('walletStatus', '');
+  })
+  .catch((err) => setStatus('walletStatus', err.message, true));
 $('refreshLobbyBtn').onclick = () => refreshLobby();
 
 $('faucetBtn').onclick = async () => {

@@ -55,6 +55,53 @@ export function backupPayload(storedWif) {
   return value || null;
 }
 
+export async function restoreStoredWallet({ storedWif, parseWallet, loadBalance } = {}) {
+  const stored = storedWifValue(storedWif);
+  if (!stored) {
+    return {
+      wallet: null,
+      storedWalletFailed: false,
+      loadError: null,
+      balanceError: null,
+    };
+  }
+  let wallet;
+  try {
+    wallet = parseWallet(stored);
+  } catch (err) {
+    return {
+      wallet: null,
+      storedWalletFailed: true,
+      loadError: err,
+      balanceError: null,
+    };
+  }
+  if (typeof loadBalance !== 'function') {
+    return {
+      wallet,
+      storedWalletFailed: false,
+      loadError: null,
+      balanceError: null,
+    };
+  }
+  try {
+    await loadBalance(wallet);
+    return {
+      wallet,
+      storedWalletFailed: false,
+      loadError: null,
+      balanceError: null,
+    };
+  } catch (err) {
+    return {
+      wallet,
+      storedWalletFailed: false,
+      loadError: null,
+      balanceError: err,
+    };
+  }
+}
+
 export function planWalletWrite({ storedWif, incomingWif, parseWallet, action, confirmed } = {}) {
   const stored = storedWifValue(storedWif);
   const incoming = storedWifValue(incomingWif);
