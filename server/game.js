@@ -16,11 +16,11 @@ const pendingKicks = new Map();
 function assetLayout() {
   const demoPak = path.join(config.dataDir, 'baseq3', 'pak0.pk3');
   const oaPak = path.join(config.dataDir, 'baseoa', 'pak0.pk3');
+  if (fs.existsSync(oaPak)) {
+    return { basegame: 'baseoa', mapName: config.mapName || 'clawspan', assets: 'openarena' };
+  }
   if (fs.existsSync(demoPak)) {
     return { basegame: 'baseq3', mapName: config.mapName || 'q3dm1', assets: 'q3-demo' };
-  }
-  if (fs.existsSync(oaPak)) {
-    return { basegame: 'baseoa', mapName: config.mapName || 'aggressor', assets: 'openarena' };
   }
   return null;
 }
@@ -30,7 +30,7 @@ export function gameStatus() {
   return {
     running: Boolean(child && !child.killed),
     assets: layout?.assets || null,
-    mapName: layout?.mapName || config.mapName || 'q3dm1',
+    mapName: layout?.mapName || config.mapName || 'clawspan',
     basegame: layout?.basegame || null,
     udpPort: config.gameUdpPort,
     wsPort: config.gameWsPort,

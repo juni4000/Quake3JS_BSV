@@ -9,7 +9,7 @@ Two browser stacks were evaluated in this environment:
 - [inolen/quakejs](https://github.com/inolen/quakejs) still ships 2014 JavaScript binaries, but `quakejs-files@0.0.3` is gone from npm and both `quakejs.com` and `content.quakejs.com` returned HTTP 522.
 - [lklacar/q3js](https://github.com/lklacar/q3js) is the current ioquake3 WebAssembly project, but its client, gateway, and website are proprietary, and it expects retail `pak0.pk3`–`pak8.pk3`.
 
-This prototype builds upstream [ioquake3](https://github.com/ioquake/ioq3) instead: a native dedicated server, an Emscripten/WebAssembly client, and a WebSocket-to-UDP gateway that speaks the Emscripten datagram framing. Game data is the freely downloadable Quake III demo `pak0.pk3` plus the 1.32 point-release `pak1.pk3`–`pak8.pk3`. OpenArena 0.8.8 is the fallback if those demo files are absent.
+This prototype builds upstream [ioquake3](https://github.com/ioquake/ioq3) instead: a native dedicated server, an Emscripten/WebAssembly client, and a WebSocket-to-UDP gateway that speaks the Emscripten datagram framing. Game data is the free OpenArena 0.8.8 set (GPL-2.0-or-later) plus the original Clawspan map. The Quake III demo paks remain an optional legacy fallback when `USE_Q3_DEMO=1` and OpenArena is absent; those demo files are non-commercial.
 
 ## Architecture
 
@@ -134,7 +134,7 @@ The WebSocket gateway forwards game datagrams and a small allowlist of connectio
 | `GAME_WS_PORT` | `27960` | Browser WebSocket gateway |
 | `GAME_BIND_ADDRESS` | `127.0.0.1` | ioq3ded IPv4 bind address. Loopback keeps UDP off the public interface so players must use the WebSocket gateway |
 | `RCON_PASSWORD` | generated | Local rcon secret for dumpuser, kicks, and status. Generated when unset. The browser gateway never forwards rcon |
-| `MAP_NAME` | `q3dm1` or `aggressor` | Override the arena map |
+| `MAP_NAME` | `clawspan` | Override the arena map. OpenArena default is Clawspan; legacy demo default is `q3dm1` |
 | `MAX_PLAYERS` | `8` | Dedicated-server client cap, also published to the lobby |
 | `BOT_MINPLAYERS` | `3` | Fill the arena with bots. PvP bot frags do not move satoshis. |
 | `JOIN_TIMEOUT_MS` | `120000` | Settle a session that never binds a client slot |
@@ -175,9 +175,15 @@ Free-play example:
 GAME_MODE=free npm start
 ```
 
-The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulkan backend loses the context on the first `drawElements` call. Launch Chrome with `--use-gl=angle --use-angle=gl` so it uses the Mesa llvmpipe backend, which renders the arena.
+The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulkan backend loses the context on the first `drawElements` call. Launch Chrome with `--use-gl=angle --use-angle=gl` so it uses the Mesa llvmpipe backend, which renders the arena. If WebGL is still blocklisted, add `--ignore-gpu-blocklist --enable-webgl`.
 
-`npm run setup` downloads the demo and point-release pk3 files into `data/` (gitignored) and copies the engine binaries into `engine/`.
+`npm run setup` downloads OpenArena 0.8.8 into `data/baseoa/` (gitignored), installs the compiled `zzz-clawspan.pk3`, and copies the engine binaries into `engine/`. Rebuild the map from source with `scripts/build-map.sh` when `q3map2` and `bspc` are installed.
+
+## Clawspan
+
+Clawspan is an original three-level deathmatch arena themed after [BitClaw](https://1bitclaw.com): dark metal, orange accent lighting, the BitClaw wordmark, and glowing wall screens for Safe deal, Bounty, Community treasury, and 1bitclaw.com. The layout is a sunken settlement well, a mid ring with two crossing spans, and a high overlook. Stairs, jump pads, and teleporters keep traversal fast for duels and small free-for-all games. Contested items include red armor in the well, mega health on the high span, and quad on the east mid deck.
+
+Editable source lives in `mapsrc/clawspan/`. The compiled pk3 is `mapsrc/dist/zzz-clawspan.pk3`. OpenArena assets are fetched at setup and are not committed.
 
 ## Tests
 
@@ -200,4 +206,4 @@ The browser client needs WebGL 2. On this VM, Chrome's default SwiftShader Vulka
 
 ## Limits
 
-This is a prototype hot-wallet arena. Local mode is the supported way to exercise the full flow without funding a wallet. Live mode expects the escrow WIF to already hold spendable outputs. Confirmed live parents carry BUMP merkle proofs. A buy-in may spend an unconfirmed parent when every ancestry path reaches a merkle-proven ancestor within the walk limits. Game assets are downloaded at setup time and are not committed. The demo `pak0.pk3` is mounted as `baseq3`, so the client writes a local `q3key` that only passes the engine charset check and skips the CD-key screen. PvP bot frags do not move satoshis; only a kill between two paid sessions does. Faucet bot payouts stay off unless `FAUCET_PAY_BOT_FRAGS=true`.
+This is a prototype hot-wallet arena. Local mode is the supported way to exercise the full flow without funding a wallet. Live mode expects the escrow WIF to already hold spendable outputs. Confirmed live parents carry BUMP merkle proofs. A buy-in may spend an unconfirmed parent when every ancestry path reaches a merkle-proven ancestor within the walk limits. OpenArena assets are downloaded at setup time and are not committed. The browser client writes a local `q3key` that only passes the engine charset check and skips the CD-key screen. PvP bot frags do not move satoshis; only a kill between two paid sessions does. Faucet bot payouts stay off unless `FAUCET_PAY_BOT_FRAGS=true`.
