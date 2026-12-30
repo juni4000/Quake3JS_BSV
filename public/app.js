@@ -1,5 +1,6 @@
 import {
   buildBuyInBeef,
+  collectBuyInCoins,
   generateWallet,
   loadStoredWif,
   signChallenge,
@@ -485,15 +486,19 @@ async function signedJoinBody() {
 async function maybeBuyInBeef(requiredSats) {
   if (!requiredSats) return null;
   const walletInfo = await api(`/api/wallet/${state.wallet.address}`);
-  const parentBeefByTxid = {};
-  for (const utxo of walletInfo.utxos) {
-    const parent = await api(`/api/beef/${utxo.txid}`);
-    parentBeefByTxid[utxo.txid] = parent.beef;
-  }
+  const selected = await collectBuyInCoins({
+    utxos: walletInfo.utxos,
+    buyInSats: requiredSats,
+    feeSats: 50,
+    loadBeef: async (txid) => {
+      const parent = await api(`/api/beef/${txid}`);
+      return parent.beef;
+    },
+  });
   return buildBuyInBeef({
     wallet: state.wallet,
-    utxos: walletInfo.utxos,
-    parentBeefByTxid,
+    utxos: selected.utxos,
+    parentBeefByTxid: selected.parentBeefByTxid,
     escrowAddress: state.health.escrowAddress,
     buyInSats: requiredSats,
     feeSats: 50,

@@ -36,7 +36,16 @@ test('legacy WhatsOnChain /proof is gone and /proof/bump returns a valid BUMP', 
   const path = MerklePath.fromHex(bump);
   const root = path.computeRoot(CONFIRMED_TXID);
   const tracker = new WhatsOnChain('main');
-  assert.equal(await tracker.isValidRootForHeight(root, path.blockHeight), true);
+  let rootOk = false;
+  for (let attempt = 0; attempt < 6 && !rootOk; attempt += 1) {
+    try {
+      rootOk = await tracker.isValidRootForHeight(root, path.blockHeight);
+    } catch (err) {
+      if (attempt === 5) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 750 * (2 ** attempt)));
+    }
+  }
+  assert.equal(rootOk, true);
 });
 
 test('live parent fetch attaches a merkle path for a confirmed transaction', async () => {
@@ -49,8 +58,17 @@ test('live parent fetch attaches a merkle path for a confirmed transaction', asy
     const tx = Transaction.fromHexBEEF(beef);
     assert.equal(tx.id('hex'), CONFIRMED_TXID);
     assert.ok(tx.merklePath);
-    const tracker = new WhatsOnChain('main');
-    assert.equal(await tx.verify(tracker), true);
+    const chainTracker = chain.getChainTracker();
+    let verified = false;
+    for (let attempt = 0; attempt < 6 && !verified; attempt += 1) {
+      try {
+        verified = await tx.verify(chainTracker);
+      } catch (err) {
+        if (attempt === 5) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 750 * (2 ** attempt)));
+      }
+    }
+    assert.equal(verified, true);
   });
 });
 

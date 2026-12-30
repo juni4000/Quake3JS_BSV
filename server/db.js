@@ -107,6 +107,8 @@ export function getDb() {
   ensureColumn(db, 'sessions', 'connect_token', 'connect_token TEXT');
   ensureColumn(db, 'sessions', 'bind_token', 'bind_token TEXT');
   ensureColumn(db, 'sessions', 'auth_token', 'auth_token TEXT');
+  ensureColumn(db, 'sessions', 'pending_payout_txid', 'pending_payout_txid TEXT');
+  ensureColumn(db, 'sessions', 'pending_payout_hex', 'pending_payout_hex TEXT');
   return db;
 }
 
