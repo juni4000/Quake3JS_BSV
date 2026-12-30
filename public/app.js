@@ -14,6 +14,16 @@ import {
   lobbyCardModel,
   parseSafeHttpUrl,
 } from './safe-lobby.js';
+import {
+  backupPayload,
+  backupSecretWarning,
+  backupUnavailableMessage,
+  generatedBackupNudge,
+  hasStoredWallet,
+  needsReplaceConfirmation,
+  planWalletWrite,
+  replaceConfirmationCopy,
+} from './wallet-guard.js';
 
 const state = {
   health: null,
@@ -22,6 +32,7 @@ const state = {
   session: null,
   poll: null,
   selectedServer: null,
+  storedWalletFailed: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -51,6 +62,127 @@ function shortKey(value) {
 function showWallet() {
   $('addressOut').textContent = state.wallet?.address || '—';
   $('hudAddress').textContent = state.wallet?.address || '—';
+  syncBackupControls();
+}
+
+function parseWalletKey(wif) {
+  return walletFromWif(wif, state.health?.networkMode);
+}
+
+function syncBackupControls() {
+  $('backupBtn').disabled = !hasStoredWallet(loadStoredWif());
+}
+
+function hideBackupPanel() {
+  $('backupPanel').classList.add('hidden');
+  $('backupWif').value = '';
+  $('backupWif').type = 'password';
+}
+
+function showBackupNudge(visible) {
+  $('backupNudge').classList.toggle('hidden', !visible);
+  if (visible) $('backupNudge').textContent = generatedBackupNudge();
+}
+
+function startBackupFlow() {
+  const stored = backupPayload(loadStoredWif());
+  if (!stored) {
+    hideBackupPanel();
+    syncBackupControls();
+    setStatus('walletStatus', backupUnavailableMessage(), true);
+    return false;
+  }
+  $('backupWarning').textContent = backupSecretWarning();
+  $('backupWif').value = stored;
+  $('backupWif').type = 'password';
+  $('backupPanel').classList.remove('hidden');
+  setStatus('walletStatus', backupSecretWarning());
+  return true;
+}
+
+function confirmReplaceWallet({ action, storedFailedToLoad }) {
+  return new Promise((resolve) => {
+    const dialog = $('replaceDialog');
+    $('replaceDialogCopy').textContent = replaceConfirmationCopy({ action, storedFailedToLoad });
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      $('replaceBackupWif').value = '';
+      $('replaceBackupWif').type = 'password';
+      $('replaceBackupPanel').classList.add('hidden');
+      dialog.close();
+      resolve(ok);
+    };
+    $('replaceConfirmBtn').onclick = () => finish(true);
+    $('replaceCancelBtn').onclick = () => finish(false);
+    $('replaceBackupPanel').classList.add('hidden');
+    $('replaceBackupWif').value = '';
+    $('replaceBackupWif').type = 'password';
+    $('replaceBackupWarning').textContent = backupSecretWarning();
+    $('replaceBackupBtn').onclick = () => {
+      const stored = backupPayload(loadStoredWif());
+      if (!stored) return;
+      $('replaceBackupWif').value = stored;
+      $('replaceBackupWif').type = 'password';
+      $('replaceBackupPanel').classList.remove('hidden');
+    };
+    $('replaceRevealBtn').onclick = () => {
+      const stored = backupPayload(loadStoredWif());
+      if (!stored) return;
+      $('replaceBackupWif').value = stored;
+      $('replaceBackupPanel').classList.remove('hidden');
+      $('replaceBackupWif').type = 'text';
+      $('replaceBackupWif').focus();
+      $('replaceBackupWif').select();
+    };
+    $('replaceCopyBtn').onclick = async () => {
+      const stored = backupPayload(loadStoredWif());
+      if (!stored) return;
+      $('replaceBackupWif').value = stored;
+      $('replaceBackupWif').type = 'password';
+      $('replaceBackupPanel').classList.remove('hidden');
+      try {
+        await navigator.clipboard.writeText(stored);
+      } catch {
+        $('replaceBackupWif').type = 'text';
+        $('replaceBackupWif').focus();
+        $('replaceBackupWif').select();
+      }
+    };
+    dialog.oncancel = (event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    dialog.showModal();
+  });
+}
+
+async function authorizeWalletWrite({ action, incomingWif }) {
+  const storedWif = loadStoredWif();
+  const storedFailedToLoad = Boolean(storedWif) && (!state.wallet || state.storedWalletFailed);
+  if (!needsReplaceConfirmation({
+    storedWif,
+    incomingWif,
+    parseWallet: parseWalletKey,
+    action,
+  })) {
+    return planWalletWrite({
+      storedWif,
+      incomingWif,
+      parseWallet: parseWalletKey,
+      action,
+      confirmed: true,
+    });
+  }
+  const confirmed = await confirmReplaceWallet({ action, storedFailedToLoad });
+  return planWalletWrite({
+    storedWif,
+    incomingWif,
+    parseWallet: parseWalletKey,
+    action,
+    confirmed,
+  });
 }
 
 async function refreshBalance() {
@@ -235,34 +367,94 @@ async function boot() {
   if (stored) {
     try {
       state.wallet = walletFromWif(stored, state.health.networkMode);
+      state.storedWalletFailed = false;
       showWallet();
       await refreshBalance();
     } catch (err) {
+      state.wallet = null;
+      state.storedWalletFailed = true;
+      showWallet();
       setStatus('walletStatus', err.message, true);
     }
+  } else {
+    syncBackupControls();
   }
   await refreshLobby();
 }
 
 $('generateBtn').onclick = async () => {
-  state.wallet = generateWallet(state.health.networkMode);
-  storeWif(state.wallet.wif);
-  $('wifInput').value = state.wallet.wif;
-  showWallet();
-  setStatus('walletStatus', 'New WIF generated and saved in localStorage.');
-  await refreshBalance();
-};
-
-$('importBtn').onclick = async () => {
   try {
-    state.wallet = walletFromWif($('wifInput').value, state.health.networkMode);
+    const nextWallet = generateWallet(state.health.networkMode);
+    const plan = await authorizeWalletWrite({ action: 'generate', incomingWif: nextWallet.wif });
+    if (!plan.write) {
+      setStatus('walletStatus', 'Wallet unchanged.');
+      return;
+    }
+    state.wallet = nextWallet;
+    state.storedWalletFailed = false;
     storeWif(state.wallet.wif);
+    $('wifInput').value = '';
+    hideBackupPanel();
     showWallet();
-    setStatus('walletStatus', 'WIF imported.');
+    showBackupNudge(true);
+    startBackupFlow();
+    setStatus('walletStatus', generatedBackupNudge());
     await refreshBalance();
   } catch (err) {
     setStatus('walletStatus', err.message, true);
   }
+};
+
+$('importBtn').onclick = async () => {
+  try {
+    const incoming = $('wifInput').value;
+    const nextWallet = walletFromWif(incoming, state.health.networkMode);
+    const plan = await authorizeWalletWrite({ action: 'import', incomingWif: incoming });
+    if (!plan.write) {
+      setStatus('walletStatus', 'Wallet unchanged.');
+      return;
+    }
+    state.wallet = nextWallet;
+    state.storedWalletFailed = false;
+    storeWif(state.wallet.wif);
+    $('wifInput').value = '';
+    hideBackupPanel();
+    showBackupNudge(false);
+    showWallet();
+    setStatus('walletStatus', plan.reason === 'same-key' ? 'WIF already stored.' : 'WIF imported.');
+    await refreshBalance();
+  } catch (err) {
+    setStatus('walletStatus', err.message, true);
+  }
+};
+
+$('backupBtn').onclick = () => {
+  startBackupFlow();
+};
+
+$('revealBackupBtn').onclick = () => {
+  if (!startBackupFlow()) return;
+  $('backupWif').type = 'text';
+  $('backupWif').focus();
+  $('backupWif').select();
+};
+
+$('copyBackupBtn').onclick = async () => {
+  if (!startBackupFlow()) return;
+  const stored = backupPayload(loadStoredWif());
+  try {
+    await navigator.clipboard.writeText(stored);
+    setStatus('walletStatus', 'WIF copied. Keep it secret and store it offline.');
+  } catch {
+    $('backupWif').type = 'text';
+    $('backupWif').focus();
+    $('backupWif').select();
+    setStatus('walletStatus', 'Copy failed. Reveal the WIF and copy it yourself. Keep it secret.', true);
+  }
+};
+
+$('hideBackupBtn').onclick = () => {
+  hideBackupPanel();
 };
 
 $('refreshBtn').onclick = () => refreshBalance().catch((err) => setStatus('walletStatus', err.message, true));

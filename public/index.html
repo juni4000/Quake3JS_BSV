@@ -23,10 +23,23 @@
         <div class="row">
           <button id="generateBtn" type="button">Generate WIF</button>
           <button id="importBtn" type="button" class="ghost">Import WIF</button>
+          <button id="backupBtn" type="button" class="ghost" disabled>Back up WIF</button>
         </div>
         <label class="field">WIF
           <input id="wifInput" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a WIF to import">
         </label>
+        <p id="backupNudge" class="notice nudge hidden">New WIF generated and saved in this browser. Back it up now. After a reload the key stays hidden unless you reveal it.</p>
+        <div id="backupPanel" class="backup-panel hidden">
+          <p id="backupWarning" class="notice">This WIF is the private key for the wallet. Anyone who has it can spend the funds. Keep it secret and store it offline.</p>
+          <label class="field">Stored WIF
+            <input id="backupWif" type="password" autocomplete="off" spellcheck="false" readonly>
+          </label>
+          <div class="row">
+            <button id="revealBackupBtn" type="button">Reveal WIF</button>
+            <button id="copyBackupBtn" type="button" class="ghost">Copy WIF</button>
+            <button id="hideBackupBtn" type="button" class="ghost">Hide</button>
+          </div>
+        </div>
         <dl class="stats">
           <div><dt>Address</dt><dd id="addressOut">—</dd></div>
           <div><dt>Wallet balance</dt><dd id="walletBalOut">—</dd></div>
@@ -87,6 +100,25 @@
       </div>
     </section>
   </div>
+  <dialog id="replaceDialog" class="wallet-dialog">
+    <h2>Replace stored wallet?</h2>
+    <p id="replaceDialogCopy" class="notice"></p>
+    <div id="replaceBackupPanel" class="backup-panel hidden">
+      <p id="replaceBackupWarning" class="notice">This WIF is the private key for the wallet. Anyone who has it can spend the funds. Keep it secret and store it offline.</p>
+      <label class="field">Current WIF
+        <input id="replaceBackupWif" type="password" autocomplete="off" spellcheck="false" readonly>
+      </label>
+      <div class="row">
+        <button id="replaceRevealBtn" type="button">Reveal WIF</button>
+        <button id="replaceCopyBtn" type="button" class="ghost">Copy WIF</button>
+      </div>
+    </div>
+    <div class="row">
+      <button id="replaceBackupBtn" type="button">Back up current key first</button>
+      <button id="replaceConfirmBtn" type="button">Replace wallet</button>
+      <button id="replaceCancelBtn" type="button" class="ghost">Cancel</button>
+    </div>
+  </dialog>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

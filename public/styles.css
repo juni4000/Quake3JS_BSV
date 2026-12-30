@@ -54,6 +54,10 @@ dd { margin: 0; word-break: break-all; }
 canvas { width: 100%; height: 100%; max-width: 100%; display: block; background: #000; object-fit: contain; }
 .stage .status { margin: 0; padding: 8px 10px; background: #100c0a; overflow-wrap: anywhere; }
 .hidden { display: none; }
+.nudge { color: #f0b27a; }
+.backup-panel { border: 1px solid var(--line); padding: 12px; margin: 12px 0; background: #16110e; }
+.wallet-dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line); max-width: 34rem; padding: 18px; }
+.wallet-dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
 .log { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
 .log li { margin-bottom: 6px; overflow-wrap: anywhere; word-break: break-word; }
 code { color: var(--ok); }
